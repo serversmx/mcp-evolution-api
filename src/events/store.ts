@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 export interface EventArguments { instances: string[]; chat_ids?: string[]; include_text: boolean }
 export interface Subscription {
   id: string;
+  revision: string;
   subject: string;
   issuer: string;
   arguments: EventArguments;
@@ -45,7 +46,7 @@ export class EventStore {
         id TEXT PRIMARY KEY, subject TEXT NOT NULL, issuer TEXT NOT NULL,
         arguments_json TEXT NOT NULL, url TEXT NOT NULL, secret TEXT NOT NULL,
         previous_secret TEXT, rotate_until INTEGER, created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL, revision TEXT NOT NULL DEFAULT ''
       );
       CREATE TABLE IF NOT EXISTS deliveries (
         subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
@@ -57,6 +58,17 @@ export class EventStore {
       CREATE TABLE IF NOT EXISTS seen (event_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS seen_expiration ON seen(expires_at);
     `);
+    // Additive migration for existing databases. A random token, rather than a
+    // counter, also distinguishes deletion/recreation of the same subscription ID.
+    this.transaction(() => {
+      const columns = this.db.prepare("PRAGMA table_info(subscriptions)").all();
+      if (!columns.some((column) => column.name === "revision")) {
+        this.db.exec("ALTER TABLE subscriptions ADD COLUMN revision TEXT NOT NULL DEFAULT ''");
+      }
+      const legacy = this.db.prepare("SELECT id FROM subscriptions WHERE revision=''").all();
+      const backfill = this.db.prepare("UPDATE subscriptions SET revision=? WHERE id=? AND revision=''");
+      for (const row of legacy) backfill.run(randomUUID(), String(row.id));
+    });
   }
 
   close(): void { this.db.close(); }
@@ -75,7 +87,7 @@ export class EventStore {
 
   private decode(row: Row): Subscription {
     return {
-      id: String(row.id), subject: String(row.subject), issuer: String(row.issuer),
+      id: String(row.id), revision: String(row.revision), subject: String(row.subject), issuer: String(row.issuer),
       arguments: JSON.parse(String(row.arguments_json)) as EventArguments,
       url: String(row.url), secret: String(row.secret),
       ...(typeof row.previous_secret === "string" ? { previousSecret: row.previous_secret } : {}),
@@ -93,7 +105,7 @@ export class EventStore {
     return this.db.prepare("SELECT * FROM subscriptions WHERE expires_at>?").all(now).map((r) => this.decode(r));
   }
 
-  save(subscription: Subscription, maxPerPrincipal: number): void {
+  save(subscription: Omit<Subscription, "revision">, maxPerPrincipal: number): void {
     this.transaction(() => {
       const old = this.get(subscription.id);
       if (!old) {
@@ -102,18 +114,22 @@ export class EventStore {
         if (Number(count.n) >= maxPerPrincipal) throw new Error("subscription_capacity");
       }
       this.db.prepare(`INSERT INTO subscriptions
-        (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at,revision)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         secret=excluded.secret, previous_secret=excluded.previous_secret,
-        rotate_until=excluded.rotate_until, expires_at=excluded.expires_at`).run(
+        rotate_until=excluded.rotate_until, expires_at=excluded.expires_at, revision=excluded.revision`).run(
         subscription.id, subscription.subject, subscription.issuer, JSON.stringify(subscription.arguments),
         subscription.url, subscription.secret, subscription.previousSecret ?? null,
-        subscription.rotateUntil ?? null, subscription.createdAt, subscription.expiresAt,
+        subscription.rotateUntil ?? null, subscription.createdAt, subscription.expiresAt, randomUUID(),
       );
     });
   }
 
   remove(id: string): void { this.db.prepare("DELETE FROM subscriptions WHERE id=?").run(id); }
+
+  removeIfRevision(id: string, revision: string): boolean {
+    return Number(this.db.prepare("DELETE FROM subscriptions WHERE id=? AND revision=?").run(id, revision).changes) > 0;
+  }
 
   prune(now: number): void {
     this.transaction(() => {

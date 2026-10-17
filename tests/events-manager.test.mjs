@@ -257,3 +257,74 @@ test('transient errors stop after eight attempts and expiry stops queued work', 
   s.advance(501); await s.manager.drain();
   assert.equal(calls, 8);
 });
+
+for (const [label, renewedSecret] of [['unchanged secret', secret], ['rotated secret', otherSecret]]) {
+  test(`a stale 410 cannot delete a renewal with ${label} or block later deliveries`, async t => {
+    const calls = [];
+    let finishFirst;
+    const s = setup(t, { send: async (...args) => {
+      calls.push(args);
+      return calls.length === 1 ? new Promise(resolve => { finishFirst = resolve; }) : { status: 204, body: '' };
+    } });
+    const initial = await s.manager.subscribe(s.principal(), params());
+    const oldRevision = s.store.get(initial.id).revision;
+    // The unchanged-key renewal also keeps the same expiry and creation time;
+    // neither timestamp nor secret equality can substitute for a fresh revision.
+    if (renewedSecret !== secret) s.advance(600000);
+    s.manager.ingest(message('old-attempt', s.now()), 'alpha');
+    const draining = s.manager.drain();
+    const renewed = await s.manager.subscribe(s.principal(), params({}, {
+      delivery: { mode: 'webhook', url: callback, secret: renewedSecret },
+    }));
+    const currentRevision = s.store.get(renewed.id).revision;
+    assert.equal(renewed.id, initial.id);
+    assert.notEqual(currentRevision, oldRevision);
+    s.manager.ingest(message('after-renewal', s.now()), 'alpha');
+    finishFirst({ status: 410, body: '' });
+    await draining;
+    assert.equal(s.store.get(initial.id).revision, currentRevision);
+    assert.deepEqual(s.store.counts(), { subscriptions: 1, pending: 0, seen: 2 });
+    assert.deepEqual(calls.map(call => JSON.parse(call[4]).data.message_id), ['old-attempt', 'after-renewal']);
+    assert.equal(calls[1][1], renewedSecret);
+    s.advance(60000); await s.manager.drain();
+    assert.equal(calls.length, 2, 'the old 410 must finish its attempt without retrying');
+  });
+}
+
+test('a stale 410 cannot delete the same subscription ID after removal and recreation', async t => {
+  const calls = [];
+  let finishFirst;
+  const s = setup(t, { send: async (...args) => {
+    calls.push(args);
+    return calls.length === 1 ? new Promise(resolve => { finishFirst = resolve; }) : { status: 204, body: '' };
+  } });
+  const request = params();
+  const initial = await s.manager.subscribe(s.principal(), request);
+  const oldRevision = s.store.get(initial.id).revision;
+  s.manager.ingest(message('old-attempt', s.now()), 'alpha');
+  const draining = s.manager.drain();
+  s.manager.unsubscribe(s.principal(), unsubscribe(request));
+  s.advance(1000);
+  const recreated = await s.manager.subscribe(s.principal(), request);
+  const currentRevision = s.store.get(recreated.id).revision;
+  assert.equal(recreated.id, initial.id);
+  assert.notEqual(currentRevision, oldRevision);
+  s.manager.ingest(message('after-recreation', s.now()), 'alpha');
+  finishFirst({ status: 410, body: '' });
+  await draining;
+  assert.equal(s.store.get(initial.id).revision, currentRevision);
+  assert.deepEqual(s.store.counts(), { subscriptions: 1, pending: 0, seen: 2 });
+  assert.deepEqual(calls.map(call => JSON.parse(call[4]).data.message_id), ['old-attempt', 'after-recreation']);
+});
+
+test('a 410 for the current subscription revision still removes it and cancels queued deliveries', async t => {
+  let calls = 0;
+  const s = setup(t, { send: async () => { calls++; return { status: 410, body: '' }; } });
+  const sub = await s.manager.subscribe(s.principal(), params());
+  s.manager.ingest(message('gone', s.now()), 'alpha');
+  s.manager.ingest(message('canceled', s.now()), 'alpha');
+  await s.manager.drain();
+  assert.equal(s.store.get(sub.id), undefined);
+  assert.deepEqual(s.store.counts(), { subscriptions: 0, pending: 0, seen: 2 });
+  assert.equal(calls, 1);
+});

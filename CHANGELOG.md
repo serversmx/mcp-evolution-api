@@ -5,6 +5,14 @@
 Modo remoto para usar el servidor desde ChatGPT y las apps de Claude, y anotaciones MCP en todas las
 herramientas. Guía completa en [docs/remote-deployment.md](docs/remote-deployment.md).
 
+### Corregido
+
+- MCP Events: una respuesta HTTP 410 de una entrega anterior ya no elimina una
+  suscripción renovada o recreada mientras el envío estaba en curso. Cada guardado
+  obtiene una revisión persistida; el borrado comprueba esa revisión y finaliza
+  únicamente el intento antiguo. Migración SQLite aditiva y pruebas de concurrencia,
+  persistencia y compatibilidad de rollback; sin cambios de OAuth, filtros o credenciales.
+
 ### Añadido
 
 - ACL independientes `toolInstances` y `eventInstances`; límites de conversaciones individuales

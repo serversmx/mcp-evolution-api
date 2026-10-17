@@ -2,7 +2,15 @@
 
 La funcionalidad es opcional y está **desactivada por defecto**. Publicar esta versión del servidor no crea suscripciones, credenciales ni webhooks de Evolution. La activación requiere preparar almacenamiento y políticas, revisar el webhook existente y obtener autorización para las instancias y los datos que recibirán los consumidores.
 
-## Verificación del flujo completo (2026-10-12)
+## Estado comprobado el 2026-10-17
+
+La corrección de respuestas HTTP 410 tardías quedó desplegada y saludable a las
+05:33 UTC, con 302/302 pruebas correctas en Node 24.21.0. Conservó configuración,
+filtros y la misma suscripción. Su vencimiento seguía en 06:09:03 UTC: la renovación
+automática posterior todavía no se había observado. Véase el
+[detalle de la corrección y sus límites](changes/2026-10-17-late-410.md).
+
+## Verificación histórica del flujo completo (2026-10-12)
 
 El despliegue autorizado quedó **funcional de extremo a extremo** para un
 mensaje entrante real de una conversación individual, con callback de metadatos
@@ -22,6 +30,27 @@ otra suscripción, polling ni cambios de OAuth. Se conservan solo horarios y
 resultado: sin contenido personal, nombres, teléfonos, IDs de mensaje o chat,
 URLs de callback ni secretos. Es una observación operativa concreta, no una
 garantía de disponibilidad futura.
+
+## Protección frente a respuestas HTTP 410 tardías (2026-10-17)
+
+Cada creación o renovación persiste una revisión interna nueva. Una respuesta
+HTTP 410 solo retira la suscripción si sigue siendo la revisión con la que
+comenzó esa entrega. Si ya se renovó o recreó la misma identidad, termina el
+intento antiguo y conserva la revisión vigente y sus entregas posteriores.
+Un HTTP 410 de la revisión actual continúa retirándola.
+
+El arranque añade una columna `revision` a SQLite y asigna revisiones a las
+filas existentes en una transacción. Conserva identidad, callback, clave,
+expiración, cola y deduplicación. La migración es aditiva: la versión anterior
+puede abrir y escribir la base con esa columna adicional. Para un rollback
+de imagen, conservar la base actual; no restaurar automáticamente un backup
+antiguo que descartaría renovaciones o ingresos posteriores.
+
+La regresión cubre renovación concurrente con y sin cambio de clave, respuesta
+tardía después de recrear el mismo ID, eliminación válida de la revisión vigente,
+migración con cola existente y compatibilidad con escrituras del esquema anterior.
+Esta corrección no demuestra que la carrera causara una interrupción histórica
+ni sustituye la renovación que debe realizar el cliente oficial.
 
 ## Contrato y compatibilidad
 
@@ -210,7 +239,7 @@ Los límites actuales son fijos en código, no variables de entorno:
 | Intentos de entrega por evento y suscripción | Hasta 8, siempre antes del vencimiento |
 | Ventana de verificación y rotación | 5 minutos |
 
-Los reintentos usan espera exponencial con jitter para errores DNS/red/timeout y HTTP `408`, `425`, `429` o `5xx`. `410` elimina la suscripción; `413` y otros fallos permanentes no se reintentan. Vencimiento, retiro o revocación de política eliminan las entregas pendientes de la suscripción. La cola no es un archivo histórico ni garantiza entrega más allá de esos límites.
+Los reintentos usan espera exponencial con jitter para errores DNS/red/timeout y HTTP `408`, `425`, `429` o `5xx`. `410` elimina la suscripción solo si conserva la revisión usada al iniciar la entrega; `413` y otros fallos permanentes no se reintentan. Vencimiento, retiro o revocación de política eliminan las entregas pendientes de la suscripción. La cola no es un archivo histórico ni garantiza entrega más allá de esos límites.
 
 Use una sola réplica activa para esta configuración con un volumen local persistente. No comparta el archivo SQLite a través de un sistema de archivos de red ni suponga coordinación entre bases separadas. Respaldar solo `events.sqlite` mientras WAL está activo puede perder estado: use una copia consistente de SQLite o detenga el proceso y respalde el directorio completo. Los respaldos contienen claves de callback y datos de eventos; aplique los mismos permisos privados y controles de acceso. No hay cifrado de aplicación en reposo; depende de la protección del volumen y sus respaldos.
 

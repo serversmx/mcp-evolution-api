@@ -64,12 +64,14 @@ test("subscriptions, secret rotation, queued bodies and deduplication survive re
     rotateUntil: now + 60_000,
   });
   store.save(saved, 5);
+  const revision = store.get(saved.id).revision;
+  assert.match(revision, /^[0-9a-f-]{36}$/);
   const queued = delivery(saved.id);
   assert.equal(store.ingest(queued.eventId, [queued], now), true);
   fixture.close(store);
 
   store = fixture.open();
-  assert.deepEqual(store.get(saved.id), saved);
+  assert.deepEqual(store.get(saved.id), { ...saved, revision });
   assert.deepEqual(store.counts(), { subscriptions: 1, pending: 1, seen: 1 });
   assert.equal(store.ingest(queued.eventId, [queued], now + 1), false);
   const claimed = store.claim(now);
@@ -86,6 +88,117 @@ test("subscriptions, secret rotation, queued bodies and deduplication survive re
   assert.deepEqual(store.counts(), { subscriptions: 1, pending: 0, seen: 1 });
   assert.equal(store.claim(now + 60_000), undefined);
   assert.equal(store.ingest(queued.eventId, [queued], now + 60_000), false);
+});
+
+test("legacy SQLite migration preserves subscriptions, rotation and queues with stable unique revisions", (t) => {
+  const fixture = diskFixture(t);
+  const saved = subscription("legacy", { previousSecret: "synthetic-old", rotateUntil: now + 60_000 });
+  const other = subscription("other-legacy");
+  const queued = delivery(saved.id);
+  const legacy = new DatabaseSync(fixture.path);
+  chmodSync(fixture.path, 0o600);
+  try {
+    legacy.exec(`
+      CREATE TABLE subscriptions (
+        id TEXT PRIMARY KEY, subject TEXT NOT NULL, issuer TEXT NOT NULL,
+        arguments_json TEXT NOT NULL, url TEXT NOT NULL, secret TEXT NOT NULL,
+        previous_secret TEXT, rotate_until INTEGER, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE deliveries (
+        subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+        event_id TEXT NOT NULL, body TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt INTEGER NOT NULL, lease_until INTEGER NOT NULL DEFAULT 0, lease_token TEXT,
+        PRIMARY KEY(subscription_id, event_id)
+      );
+      CREATE TABLE seen (event_id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
+    `);
+    for (const value of [saved, other]) legacy.prepare("INSERT INTO subscriptions VALUES (?,?,?,?,?,?,?,?,?,?)").run(
+      value.id, value.subject, value.issuer, JSON.stringify(value.arguments), value.url, value.secret,
+      value.previousSecret ?? null, value.rotateUntil ?? null, value.createdAt, value.expiresAt,
+    );
+    legacy.prepare("INSERT INTO deliveries (subscription_id,event_id,body,next_attempt) VALUES (?,?,?,?)")
+      .run(queued.subscriptionId, queued.eventId, queued.body, now);
+    legacy.prepare("INSERT INTO seen VALUES (?,?)").run(queued.eventId, now + day);
+  } finally { legacy.close(); }
+
+  let store = fixture.open();
+  const revision = store.get(saved.id).revision;
+  const otherRevision = store.get(other.id).revision;
+  assert.match(revision, /^[0-9a-f-]{36}$/);
+  assert.match(otherRevision, /^[0-9a-f-]{36}$/);
+  assert.notEqual(revision, otherRevision);
+  assert.deepEqual(store.get(saved.id), { ...saved, revision });
+  assert.deepEqual(store.get(other.id), { ...other, revision: otherRevision });
+  assert.deepEqual(store.counts(), { subscriptions: 2, pending: 1, seen: 1 });
+  fixture.close(store);
+
+  store = fixture.open();
+  assert.deepEqual(store.get(saved.id), { ...saved, revision });
+  assert.equal(store.get(other.id).revision, otherRevision);
+  const claimed = store.claim(now);
+  assert.equal(claimed.body, queued.body);
+  store.finish(claimed);
+  assert.deepEqual(store.counts(), { subscriptions: 2, pending: 0, seen: 1 });
+});
+
+test("conditional removal cannot delete renewed or recreated subscriptions across SQLite connections", (t) => {
+  const fixture = diskFixture(t);
+  const first = fixture.open();
+  const second = fixture.open();
+  const saved = subscription();
+  first.save(saved, 5);
+  const originalRevision = first.get(saved.id).revision;
+  second.save({ ...saved, revision: originalRevision }, 5);
+  const renewedRevision = first.get(saved.id).revision;
+  assert.notEqual(renewedRevision, originalRevision, "save must mint a revision even if all requested fields are unchanged");
+  assert.equal(first.removeIfRevision(saved.id, originalRevision), false);
+  assert.ok(second.get(saved.id));
+
+  second.remove(saved.id);
+  second.save(saved, 5);
+  const recreatedRevision = first.get(saved.id).revision;
+  assert.notEqual(recreatedRevision, originalRevision);
+  assert.notEqual(recreatedRevision, renewedRevision);
+  assert.equal(first.removeIfRevision(saved.id, renewedRevision), false);
+  first.ingest("synthetic-event", [delivery(saved.id)], now);
+  assert.equal(second.removeIfRevision(saved.id, recreatedRevision), true);
+  assert.equal(first.get(saved.id), undefined);
+  assert.deepEqual(first.counts(), { subscriptions: 0, pending: 0, seen: 1 });
+  assert.equal(second.removeIfRevision(saved.id, recreatedRevision), false);
+});
+
+test("migrated databases remain writable by the old explicit-column upsert and backfill new legacy rows on reopening", (t) => {
+  const fixture = diskFixture(t);
+  let store = fixture.open();
+  const saved = subscription("existing");
+  store.save(saved, 5);
+  const revision = store.get(saved.id).revision;
+  fixture.close(store);
+
+  const updated = { ...saved, secret: "synthetic-updated-by-old-writer", expiresAt: now + 3 * day };
+  const added = subscription("added-by-old-writer");
+  const oldWriter = new DatabaseSync(fixture.path);
+  try {
+    const upsert = oldWriter.prepare(`INSERT INTO subscriptions
+      (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      secret=excluded.secret, previous_secret=excluded.previous_secret,
+      rotate_until=excluded.rotate_until, expires_at=excluded.expires_at`);
+    for (const value of [updated, added]) upsert.run(value.id, value.subject, value.issuer,
+      JSON.stringify(value.arguments), value.url, value.secret, value.previousSecret ?? null,
+      value.rotateUntil ?? null, value.createdAt, value.expiresAt);
+    assert.equal(oldWriter.prepare("SELECT revision FROM subscriptions WHERE id=?").get(added.id).revision, "");
+  } finally { oldWriter.close(); }
+
+  store = fixture.open();
+  assert.deepEqual(store.get(saved.id), { ...updated, revision });
+  const addedRevision = store.get(added.id).revision;
+  assert.match(addedRevision, /^[0-9a-f-]{36}$/);
+  assert.notEqual(addedRevision, revision);
+  assert.deepEqual(store.get(added.id), { ...added, revision: addedRevision });
+  fixture.close(store);
+  store = fixture.open();
+  assert.equal(store.get(added.id).revision, addedRevision);
 });
 
 test("one ingest atomically deduplicates an event and fans it out once per subscription", (t) => {
@@ -232,7 +345,7 @@ test("subscription quota is per issuer and subject, while renewals remain possib
   const renewed = { ...initial, secret: "synthetic-renewed-secret", previousSecret: initial.secret,
     rotateUntil: now + 60_000, expiresAt: now + 3 * day };
   store.save(renewed, 2);
-  assert.deepEqual(store.get(initial.id), renewed);
+  assert.deepEqual(store.get(initial.id), { ...renewed, revision: store.get(initial.id).revision });
   store.save(subscription("different-subject", { subject: "another-synthetic-owner" }), 2);
   store.save(subscription("different-issuer", { issuer: "https://other-issuer.example.test/oidc" }), 2);
   assert.equal(store.counts().subscriptions, 4);

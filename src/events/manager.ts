@@ -257,7 +257,13 @@ export class EventManager {
       try {
         const response = await this.send(sub.url, sub.secret, sub.id, delivery.eventId, delivery.body,
           sub.previousSecret && sub.rotateUntil! > this.now() ? { previousSecret: sub.previousSecret } : {});
-        if (response.status === 410) { this.store.remove(sub.id); continue; }
+        if (response.status === 410) {
+          // A callback already in flight must not revoke a later renewal or a
+          // newly created subscription that reuses this deterministic ID.
+          this.store.removeIfRevision(sub.id, sub.revision);
+          this.store.finish(delivery); // A stale 410 still terminates its own attempt.
+          continue;
+        }
         retry = response.status === 408 || response.status === 425 || response.status === 429 || response.status >= 500;
       } catch (err) {
         retry = !(err instanceof CallbackDeliveryError) || ["dns_error", "timeout", "network_error"].includes(err.reason);
