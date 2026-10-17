@@ -6,8 +6,11 @@ La funcionalidad es opcional y está **desactivada por defecto**. Publicar esta 
 
 La corrección de respuestas HTTP 410 tardías quedó desplegada y saludable a las
 05:33 UTC, con 302/302 pruebas correctas en Node 24.21.0. Conservó configuración,
-filtros y la misma suscripción. Su vencimiento seguía en 06:09:03 UTC: la renovación
-automática posterior todavía no se había observado. Véase el
+filtros y la misma suscripción. A las **06:05:49 UTC** se comprobó la renovación
+automática: vencimiento **06:09:03 → 07:05:38 UTC**, con la misma identidad y
+creación, sin renovación manual y con el servicio sano. La entrega natural se
+verificó a las 05:12:07 UTC, antes del parche; esta comprobación posterior acredita
+renovación, sin afirmar un nuevo evento después del despliegue. Véase el
 [detalle de la corrección y sus límites](changes/2026-10-17-late-410.md).
 
 ## Verificación histórica del flujo completo (2026-10-12)
