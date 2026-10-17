@@ -7,6 +7,27 @@ herramientas. Guía completa en [docs/remote-deployment.md](docs/remote-deployme
 
 ### Añadido
 
+- ACL independientes `toolInstances` y `eventInstances`; límites de conversaciones individuales
+  y de texto impuestos por el servidor al suscribir, ingresar y reintentar. Los JID de teléfono/LID
+  se validan sintácticamente; grupos, estados, newsletters y broadcasts quedan fuera del modo
+  individual. El esquema antiguo de política se rechaza; se requiere migración explícita.
+
+- MCP Events opcionales sobre el SDK oficial MCP 2 (`2026-07-28`), con compatibilidad
+  de herramientas MCP 1 y sin cambios al transporte stdio. Descubrimiento, suscripción
+  y cancelación autenticados por OAuth; acceso explícito por identidad e instancia.
+- Receptor Evolution con secreto por instancia, normalización de mensajes entrantes,
+  deduplicación y cola SQLite persistente. Callbacks HTTPS verificados y firmados,
+  prevención SSRF, rotación de claves, reintentos limitados y revocación. Texto de
+  mensajes excluido por defecto. [Configuración y límites](docs/mcp-events.md).
+- Pruebas sintéticas del protocolo, aislamiento, persistencia, firmas, receptor HTTP
+  y compatibilidad OAuth. La funcionalidad está desactivada por defecto y requiere
+  configurar permisos, almacenamiento y webhooks antes de usarla.
+
+<!-- evolution-oauth-20261011:public-changelog:begin -->
+- Documentación de migración de un único endpoint MCP desde bearer a OAuth con Logto OSS y PostgreSQL, manteniendo la URL, con distinción de identidades, verificación de refresh, migración de clientes y rollback que conserva datos. Es una guía; no acredita un despliegue ni una versión publicada.
+<!-- evolution-oauth-20261011:public-changelog:end -->
+
+
 - Modo HTTP opcional (`MCP_TRANSPORT=http`): Streamable HTTP sin estado (un Server y un transporte
   nuevos por petición) para conectores remotos de Claude, Claude Code y ChatGPT. stdio sigue siendo el
   modo por defecto y no carga express ni jose.

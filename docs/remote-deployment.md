@@ -1,5 +1,117 @@
 # Modo remoto (HTTP): Easypanel + ChatGPT + Claude
 
+<!-- evolution-oauth-20261011:public-guide:begin -->
+## OAuth con Logto OSS 1.44.0 y PostgreSQL
+
+Este procedimiento sustituye el bearer estático por OAuth en **el mismo servidor MCP y la misma URL pública**. Logto es el servidor de autorización; PostgreSQL conserva sus datos. No se crea otro MCP. El servidor acepta un solo modo de autenticación: al activar OAuth, los clientes que conserven el token estático dejarán de conectar.
+
+Todos los dominios, nombres e identificadores de esta sección son ejemplos. La configuración real, los respaldos y las credenciales pertenecen al registro operativo privado; no deben entrar en archivos versionados, commits, PRs ni issues. Esta guía no certifica un despliegue concreto.
+
+### 1. Preparar Logto y la base de datos
+
+Despliega Logto **1.44.0** con una referencia de imagen y un digest verificados, y PostgreSQL con una versión compatible comprobada. Usa una base dedicada, almacenamiento persistente y un respaldo recuperable. Registra las versiones exactas en el procedimiento privado.
+
+La guía OSS distingue el servicio de autenticación, normalmente en el puerto `3001`, y la consola administrativa, en `3002`. Configura `ENDPOINT`, `ADMIN_ENDPOINT` y `DB_URL` en el entorno protegido del despliegue. Si hay un proxy HTTPS, revisa `TRUST_PROXY_HEADER`. Mantén PostgreSQL en la red privada y controla el acceso a la consola. No uses el Compose de demostración como instalación persistente: la documentación advierte de pérdida de datos al recrearlo. La inicialización de una base nueva y la actualización de una existente son operaciones diferentes. [Instalación oficial de Logto OSS](https://docs.logto.io/logto-oss/get-started-with-oss).
+
+Logto 1.44.0 incorpora cambios de esquema. Si actualizas una instalación, aplica las alteraciones indicadas para esa versión antes de arrancarla. No ejecutes una inicialización sobre una base ya utilizada. Un rollback del MCP a bearer no necesita deshacer estas alteraciones. [Notas de Logto 1.44.0](https://github.com/logto-io/logto/releases/tag/v1.44.0), [actualización de OSS](https://docs.logto.io/logto-oss/upgrading-oss-version).
+
+### 2. Separar administrador y usuario final
+
+La cuenta inicial de la **consola OSS** administra Logto; por ejemplo, `admin-ejemplo`. OSS permite crear una única cuenta administrativa durante el arranque inicial. No la confundas con el usuario final que autorizará el MCP. [Creación de la cuenta administrativa](https://docs.logto.io/logto-oss/get-started-with-oss#create-an-account).
+
+Crea por separado el usuario final, por ejemplo `operador-ejemplo`, y configura un método de inicio de sesión que ese usuario pueda utilizar. Tener una fila de usuario no habilita por sí solo un método de acceso: si se utiliza usuario y contraseña, debe estar habilitado el identificador correspondiente. Guarda y entrega las credenciales por un canal protegido; estos nombres de ejemplo no son contraseñas.
+
+Desactiva el registro público. Comprueba que el usuario final puede iniciar sesión y usa **su `sub`**, no el identificador del administrador ni el de una aplicación, en `MCP_OAUTH_ALLOWED_SUBJECTS`. [Registro cerrado y usuarios creados previamente](https://docs.logto.io/end-user-flows/sign-up-and-sign-in/disable-user-registration).
+
+Las credenciales de administración o de una aplicación M2M sirven para administrar Logto. No sustituyen la autorización humana del cliente MCP; en M2M el `sub` representa a la aplicación. [M2M y configuración OSS](https://docs.logto.io/quick-starts/m2m#self-hosted--oss).
+
+### 3. Definir el recurso y fijar la validación del JWT
+
+En Logto, configura un recurso API cuyo indicador sea exactamente la URL del MCP, por ejemplo `https://mcp.example.com/mcp`. Configura los permisos del recurso y del usuario que correspondan al acceso previsto. El cliente debe solicitar un access token destinado a ese recurso. Comprueba que se recibe un **JWT de acceso al recurso**, no un ID token ni un token opaco para otra API. [Obtención de un JWT para un recurso API](https://docs.logto.io/quick-starts/next-app-router#fetch-access-token-for-the-api-resource).
+
+Para este MCP, conserva explícitas estas correspondencias:
+
+| Elemento | Condición que debe comprobarse |
+|---|---|
+| `resource` | La URL pública exacta del MCP, incluida su ruta. Debe coincidir en cliente, recurso de Logto y metadata del MCP. |
+| `iss` | El issuer HTTPS exacto publicado por la metadata del proveedor. No deducirlo del dominio de la consola ni quitar una ruta o barra por intuición. |
+| `aud` | El indicador del recurso API. Aquí se fija igual a `MCP_PUBLIC_URL`. |
+| `sub` | El usuario final autorizado, incluido en `MCP_OAUTH_ALLOWED_SUBJECTS`. |
+| Firma y `exp` | Firma verificada mediante las claves del issuer y token dentro de su vigencia. |
+| JWKS | URL HTTPS verificada del proveedor, fijada en `MCP_OAUTH_JWKS_URL`. Se fija la URL; las claves pueden rotar. |
+| Scopes | Si se exige `MCP_OAUTH_REQUIRED_SCOPES`, el usuario, el cliente y el token deben disponer de esos scopes. |
+
+Estas validaciones corresponden a `loadAuth`, `oauthVerifier` y `authGuard` en `src/http.ts`. No son permisos por instancia o por herramienta: los usuarios admitidos comparten el registro habilitado y la clave Evolution configurada. `EVOLUTION_DEFAULT_INSTANCE` sigue siendo un valor predeterminado que el argumento `instance` puede sustituir.
+
+### 4. Clientes dinámicos y renovación de sesión
+
+Si el cliente utiliza **CIMD**, habilita las aplicaciones dinámicas y concede solo los permisos necesarios. Los clientes dinámicos usan una URL HTTPS como identidad, PKCE y permisos compartidos; no llevan un client secret. CIMD requiere que la protección SSRF del proveedor OIDC permanezca habilitada. No asumas que CIMD equivale a registro dinámico DCR. [Aplicaciones dinámicas de Logto](https://docs.logto.io/integrate-logto/third-party-applications/dynamic-apps).
+
+Logto 1.44.0 añade una compatibilidad **experimental**, desactivada por defecto, para clientes CIMD que solicitan `offline_access` sin `prompt=consent`. La configuración administrativa es:
+
+```http
+PATCH /api/configs/cimd
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "addConsentPromptForOfflineAccess": true
+}
+```
+
+Esta petición requiere autenticación administrativa apropiada; no incluye credenciales de ejemplo. El ajuste añade el consentimiento que falta, no modifica solicitudes con `prompt=none` y no aplica a aplicaciones registradas convencionalmente. [Referencia de configuración CIMD](https://openapi.logto.io/operation/operation-updatecimdconfig), [cambio en 1.44.0](https://github.com/logto-io/logto/releases/tag/v1.44.0).
+
+**No dar por verificada la renovación por activar el ajuste.** Para cada cliente hay que comprobar login y consentimiento, obtención del token, acceso al MCP y renovación efectiva sin nuevo login cuando venza el access token. Hasta completar ese recorrido, registrar “OAuth inicial verificado; refresh pendiente” si ese es el resultado observado. No copiar tokens a informes o logs.
+
+### 5. Sustituir bearer conservando la URL
+
+Antes del cambio, guarda en un respaldo privado la configuración del MCP, las opciones de los clientes y la referencia al secreto bearer recuperable. Mantén el proveedor de autorización preparado antes de cambiar el servicio en uso.
+
+El bloque público de ejemplo es:
+
+```dotenv
+MCP_TRANSPORT=http
+MCP_PUBLIC_URL=https://mcp.example.com/mcp
+MCP_AUTH_MODE=oauth
+MCP_OAUTH_ISSUER=<ISSUER_HTTPS_EXACTO>
+MCP_OAUTH_AUDIENCE=https://mcp.example.com/mcp
+MCP_OAUTH_JWKS_URL=<JWKS_HTTPS_VERIFICADO>
+MCP_OAUTH_ALLOWED_SUBJECTS=<SUB_DEL_USUARIO_FINAL>
+MCP_OAUTH_ALLOW_ANY_SUBJECT=false
+MCP_ALLOW_UNAUTHENTICATED=false
+```
+
+Sustituye los marcadores solo en el entorno privado. Retira `MCP_AUTH_TOKEN` de la configuración activa al hacer el cambio, conservando su respaldo protegido para rollback. Mantén la URL, el transporte, las opciones de red, `MCP_ALLOWED_ORIGINS`, las variables Evolution y los grupos de herramientas existentes salvo un cambio deliberado. Despliega el mismo servicio MCP con la nueva autenticación.
+
+En cada cliente, retira el header estático o la referencia a su variable bearer y autentica mediante OAuth contra la misma URL. Conserva el nombre existente cuando el cliente lo permita. En Codex, comprueba si `mcp add` ya ha completado un login automático antes de ejecutar otro `mcp login`; no encadenes ambos por rutina ni presupongas que volver a añadir una entrada elimina sus campos anteriores.
+
+Para un app/plugin privado, selecciona el flujo OAuth que soporte realmente el cliente. Si usa CIMD, sigue esa ruta sin inventar un client secret; si exige una aplicación registrada, configura su identidad y redirects exactos. Registra cada cliente como verificado solo después de su propia prueba. El plugin puede seguir siendo privado.
+
+### 6. Verificar sin enviar mensajes
+
+Comprueba por separado:
+
+1. `/health` responde. Solo demuestra que el proceso vive; no valida OAuth ni Evolution.
+2. Una petición MCP sin credenciales devuelve 401 y un desafío con `resource_metadata`.
+3. La metadata del recurso publica la URL conservada y el issuer esperado; la metadata del proveedor y su JWKS HTTPS son accesibles.
+4. El cliente completa OAuth como el usuario final, enumera las herramientas previstas y realiza una lectura inocua autorizada. No hace falta enviar WhatsApp para verificar la migración.
+5. Un usuario no permitido no obtiene acceso. El código del MCP rechaza un `sub` ajeno a la lista con 403.
+6. La renovación funciona en cada cliente, o queda expresamente pendiente. Un login inicial correcto no demuestra refresh.
+
+Anota resultados, versiones y límites en el registro privado. Mantén separados “servicio disponible”, “OAuth inicial”, “lectura Evolution” y “refresh”; no declares completado lo que no se haya probado.
+
+### 7. Volver a bearer sin destruir datos
+
+Si el cambio impide trabajar, restaura la configuración anterior del **mismo MCP**, fija `MCP_AUTH_MODE=bearer`, recupera el secreto desde su ubicación protegida y despliega. Restaura también la referencia bearer anterior de los clientes. Verifica conexión, herramientas y una lectura autorizada en la misma URL.
+
+Conserva Logto, PostgreSQL, sus volúmenes, claves y respaldos mientras se investiga el fallo. Este rollback de autenticación no exige borrar usuarios ni revertir el esquema de la base. Una eventual bajada de versión de Logto es una operación distinta: 1.44.0 documenta restricciones para revertir la ampliación de IDs de usuario. [Restricciones de rollback de Logto 1.44.0](https://github.com/logto-io/logto/releases/tag/v1.44.0).
+
+## Referencia alternativa: WorkOS AuthKit y despliegue mediante EasyPanel
+
+La sección siguiente conserva una alternativa con WorkOS. No es un requisito de Logto ni un registro del estado de ninguna instalación. No combinar configuraciones de ambos proveedores.
+<!-- evolution-oauth-20261011:public-guide:end -->
+
+
 Esta guía publica el servidor como MCP remoto en `https://mcp-evo.tu-dominio.com/mcp`, como una App
 de Easypanel en el **mismo proyecto** que Evolution API 2.3.7 (`https://evo.tu-dominio.com`, detrás de
 Cloudflare), para usarlo desde Claude (web, Desktop y móvil), Claude Code y ChatGPT.
@@ -412,6 +524,28 @@ pasan tus chats de WhatsApp.
 | Inspector: `Version negotiation failed: the server did not offer pinned protocol version 2026-07-28…` | Usaste `--protocol-era modern`, que no permite volver a la versión anterior | Quita la opción: en el CLI `legacy` es el valor por defecto y `auto` también funciona. |
 | No puedes entrar a AuthKit | Desactivaste Sign up antes de crear tu usuario | Users → Invites. |
 | Resultado cortado o error de tamaño | Más de 150000 bytes | Pide menos datos (`take`) y evita el base64 de media. |
+
+### 8.1. Audio con URL firmada y fallos transitorios de JWKS
+
+Son fallos distintos. En Evolution 2.3.7, `message_send_audio` con conversión
+local (`API_AUDIO_CONVERTER` sin configurar) añade `timestamp` a la URL antes
+del GET de Axios. Las firmas Google Cloud Storage V4 cubren la query y esa
+modificación invalida la petición firmada. Si la URL original permite descargar
+el archivo, pasa esos mismos bytes como base64 puro en `audio`, sin prefijo
+`data:...;base64,`, con `encoding: true`. Así FFmpeg convierte localmente a
+OGG/Opus sin alterar ni descargar otra vez la URL. No cambies a `encoding: false`
+para enviar un MP3: esa opción espera OGG/Opus. Véanse el
+[código de Evolution 2.3.7](https://github.com/evolution-foundation/evolution-api/blob/cd800f2976e1e5b682fbf86a01ee4d85ae61f370/src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts#L3102-L3246)
+y la [petición canónica V4 de Google](https://docs.cloud.google.com/storage/docs/authentication/canonical-requests).
+
+Un error del cliente `MCP -32603 Internal error` necesita correlación con los
+logs. Si el MCP registra `token check unavailable: fetch failed (ETIMEDOUT)` y
+HTTP 500, la comprobación de claves JWKS falló por red antes de ejecutar la
+herramienta. No es una denegación de permisos ni un error de tamaño del audio;
+puede ser transitorio. Comprueba la recuperación con una lectura inocua y no
+cambies OAuth ni vuelvas a autorizar la app solo por ese timeout. Si no puedes
+localizar un fallo de envío inequívocamente antes del handler, consulta los
+mensajes guardados antes de repetir una operación para evitar duplicados.
 
 ## 9. Checklist de seguridad
 

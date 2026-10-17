@@ -32,6 +32,7 @@ import type { EvolutionConfig } from "./config.js";
 import { EvolutionClient } from "./client.js";
 import type { Registry } from "./registry.js";
 import { PKG_NAME, createServer } from "./server.js";
+import { loadEventsConfig } from "./events/config.js";
 
 export type AuthMode = "bearer" | "oauth" | "none";
 
@@ -443,7 +444,7 @@ function oauthVerifier(auth: OAuthSettings, resource: URL): OAuthTokenVerifier {
           // requireBearerAuth re-checks expiry without leeway: give it the same tolerance as jwtVerify.
           expiresAt: (payload.exp as number) + CLOCK_TOLERANCE_S,
           resource,
-          extra: { sub: payload.sub },
+          extra: { sub: payload.sub, tokenExpiresAt: payload.exp },
         };
       } catch (err) {
         const authError = toAuthError(err);
@@ -514,6 +515,36 @@ function jsonRpcError(res: Response, status: number, message: string, headers: R
 
 export async function startHttp(config: EvolutionConfig, registry: Registry, http: HttpConfig): Promise<HttpServer> {
   const client = new EvolutionClient(config);
+  const eventsConfig = loadEventsConfig();
+  let events: import("./events/manager.js").EventManager | undefined;
+  let modern: ReturnType<typeof import("./events/rpc.js").createMcp2Handler> | undefined;
+  let checkIngress: typeof import("./events/ingress.js").validateIngressAuthorization | undefined;
+  if (eventsConfig) {
+    if (http.auth.mode !== "oauth") throw new Error("MCP Events requires MCP_AUTH_MODE=oauth");
+    const [{ EventAccessPolicy }, { EventStore }, { EventManager }, { createMcp2Handler }, ingress] = await Promise.all([
+      import("./events/config.js"), import("./events/store.js"), import("./events/manager.js"),
+      import("./events/rpc.js"), import("./events/ingress.js"),
+    ]);
+    const policy = new EventAccessPolicy(eventsConfig);
+    events = new EventManager(eventsConfig, policy,
+      new EventStore(eventsConfig.databasePath, eventsConfig.maxPendingDeliveries), http.auth.issuer, http.auth.allowedSubjects);
+    const manager = events;
+    const issuer = http.auth.issuer;
+    modern = createMcp2Handler({
+      config, client, registry, events: manager,
+      principalForAuth: (auth) => typeof auth.extra?.sub === "string" && typeof auth.extra.tokenExpiresAt === "number"
+        ? { subject: auth.extra.sub, issuer, expiresAt: auth.extra.tokenExpiresAt * 1000 } : undefined,
+      authorizeTool: (principal, name, args) => {
+        // With instance ACLs enabled, global/admin tools must not bypass that boundary.
+        const tool = registry.byName.get(name);
+        if (!tool || !Object.hasOwn(tool.inputSchema.shape, "instance")) throw new Error("Global tools are unavailable with instance access policies");
+        const instance = typeof args.instance === "string" ? args.instance.trim() || config.defaultInstance : config.defaultInstance;
+        if (!instance) throw new Error("An authorized instance is required");
+        manager.authorizeTools(principal, [instance]);
+      },
+    });
+    checkIngress = ingress.validateIngressAuthorization;
+  }
   const app = express();
   app.disable("x-powered-by");
 
@@ -530,7 +561,8 @@ export async function startHttp(config: EvolutionConfig, registry: Registry, htt
     const started = process.hrtime.bigint();
     res.on("close", () => {
       const ms = Number(process.hrtime.bigint() - started) / 1e6;
-      console.error(`[${PKG_NAME}] ${req.method} ${req.path} ${res.statusCode} ${ms.toFixed(1)}ms`);
+      const path = req.path.startsWith("/webhooks/evolution/") ? "/webhooks/evolution/:instance" : req.path;
+      console.error(`[${PKG_NAME}] ${req.method} ${path} ${res.statusCode} ${ms.toFixed(1)}ms`);
     });
     next();
   });
@@ -573,7 +605,35 @@ export async function startHttp(config: EvolutionConfig, registry: Registry, htt
 
   const guard = authGuard(http, resourceMetadataUrl);
 
+  if (events && checkIngress) {
+    const manager = events;
+    const authorized = checkIngress;
+    app.post("/webhooks/evolution/:instance", (req, res, next) => {
+      const instance = String(req.params.instance);
+      const secret = manager.ingressSecret(instance);
+      if (!secret || !authorized(req.header("authorization"), secret)) {
+        res.status(401).json({ error: "Unauthorized" });
+        return;
+      }
+      next();
+    }, express.json({ limit: "2mb", strict: true }), (req, res) => {
+      if (!req.is("application/json")) { res.status(415).json({ error: "JSON required" }); return; }
+      try {
+        manager.ingest(req.body, String(req.params.instance));
+        res.status(204).end();
+      } catch {
+        // Do not acknowledge an event that could not be durably committed. Evolution can retry.
+        res.status(503).json({ error: "Event storage unavailable" });
+      }
+    });
+  }
+
   app.post(http.path, ...guard, async (req: Request, res: Response) => {
+    if (modern) {
+      try { await modern.handle(req, res); }
+      catch { if (!res.headersSent) jsonRpcError(res, 500, "MCP request failed"); }
+      return;
+    }
     const server = createServer(config, { registry, client });
     // Transport errors can echo client input (e.g. the MCP-Protocol-Version header): escape it.
     server.onerror = (err) => console.error(`[${PKG_NAME}] mcp: ${logSafe(err.message)}`);
@@ -600,14 +660,26 @@ export async function startHttp(config: EvolutionConfig, registry: Registry, htt
   app.all(http.path, ...guard, (_req, res) => jsonRpcError(res, 405, "Method not allowed.", { Allow: "POST" }));
 
   app.use((_req, res) => jsonRpcError(res, 404, "Not found"));
+  // Express parser failures must never echo an Evolution envelope (it may contain an API key).
+  app.use((err: { status?: number }, _req: Request, res: Response, _next: unknown) => {
+    res.status(err.status === 413 ? 413 : 400).json({ error: "Invalid request body" });
+  });
 
   const httpServer = await new Promise<HttpServer>((resolve, reject) => {
     const server = app.listen(http.port, http.host, (err?: Error) => (err ? reject(err) : resolve(server)));
   });
+  events?.start();
+  let runtimeClosing: Promise<unknown> | undefined;
+  const closeRuntime = () => runtimeClosing ??= Promise.all([modern?.close(), events?.close()]);
+  httpServer.once("close", () => {
+    void closeRuntime().catch(() => { console.error(`[${PKG_NAME}] events shutdown failed`); });
+  });
 
   const shutdown = (signal: string) => {
     // Stop accepting connections first, then let in-flight requests finish.
-    httpServer.close(() => process.exit(0));
+    httpServer.close(() => {
+      void closeRuntime().finally(() => process.exit(0));
+    });
     console.error(`[${PKG_NAME}] ${signal}: draining in-flight requests (max ${http.shutdownTimeoutMs}ms)`);
     // Keep-alive sockets become idle as responses finish; sweep them so close() can complete.
     setInterval(() => httpServer.closeIdleConnections(), 100).unref();

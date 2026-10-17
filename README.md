@@ -18,6 +18,12 @@ Versión del servidor MCP: **0.4.0**. Consulta el [CHANGELOG](CHANGELOG.md).
 - **Multi-instancia**: las operaciones sobre instancias aceptan `instance`; opcionalmente una
   instancia por defecto.
 - **Grupos activables** vía `EVOLUTION_TOOLS` para no saturar el contexto del modelo.
+- **MCP Events opcionales**: mensajes entrantes mediante callbacks firmados, con OAuth,
+  permisos de eventos separados de herramientas, chats individuales y metadatos por defecto,
+  y cola persistente. Desactivados por defecto;
+  consulta la [guía de MCP Events](docs/mcp-events.md) antes de activarlos.
+  Renovación y flujo completo hasta ChatGPT verificados el 2026-10-12; véase la
+  [evidencia operativa sin datos personales](docs/mcp-events.md#verificación-del-flujo-completo-2026-10-12).
 
 Compatible con Evolution API `2.3.7` y `2.4` (verificado contra `2.4.0-rc2`). Las herramientas que solo existen
 desde 2.4 lo indican en su descripción (**"Requires Evolution API 2.4+"**); en 2.3.7
@@ -103,6 +109,11 @@ npm start
 ```
 
 ### Opción D — Servidor remoto (HTTP) para ChatGPT y Claude
+
+<!-- evolution-oauth-20261011:public-readme:begin -->
+Para sustituir un bearer existente por OAuth manteniendo un único MCP y su misma URL, consulta [OAuth con Logto OSS y PostgreSQL](docs/remote-deployment.md#oauth-con-logto-oss-1440-y-postgresql). El administrador de Logto y el usuario OAuth final son identidades distintas. La guía incluye migración de clientes, comprobación de refresh y recuperación conservando los datos. WorkOS permanece documentado como proveedor alternativo.
+<!-- evolution-oauth-20261011:public-readme:end -->
+
 
 ChatGPT y las apps de Claude (web, escritorio y móvil) se conectan desde su nube, así que necesitan
 el servidor en una URL pública con HTTPS, por ejemplo como App de Easypanel junto a tu Evolution API.
@@ -362,6 +373,13 @@ Una vez conectado, puedes pedirle a Claude cosas como:
   el mimetype de él y si no envía `"false"`); uno vacío (`""`) cuenta como
   omitido. Los documentos lo exigen (se toma de la ruta de la URL cuando termina
   en extensión) y el audio base64 necesita `mimetype` o `fileName`.
+- `message_send_audio` con `encoding: true` en Evolution 2.3.7 y conversor
+  local añade `timestamp` a la URL antes de descargarla. Esto invalida URLs
+  firmadas de Google Cloud Storage V4. Usa los bytes obtenidos desde la URL
+  original con acceso válido como base64 puro en `audio`, sin prefijo
+  `data:...;base64,`, y conserva `encoding: true` para convertir MP3 a OGG/Opus.
+  `encoding: false` solo sirve si el archivo ya es OGG/Opus. Consulta la
+  [distinción entre errores de descarga y verificación OAuth](docs/remote-deployment.md#81-audio-con-url-firmada-y-fallos-transitorios-de-jwks).
 - Menciones: poll, sticker, botones y carrusel no las ofrecen porque Evolution
   nunca las aplica; `send_list` las conserva (2.3.7 las aplica, 2.4+ las ignora).
 - `chat_find_contacts` pagina de 50 en 50 por defecto (usa `page`/`offset`).
