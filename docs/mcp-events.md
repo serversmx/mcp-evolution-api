@@ -2,38 +2,6 @@
 
 La funcionalidad es opcional y está **desactivada por defecto**. Publicar esta versión del servidor no crea suscripciones, credenciales ni webhooks de Evolution. La activación requiere preparar almacenamiento y políticas, revisar el webhook existente y obtener autorización para las instancias y los datos que recibirán los consumidores.
 
-## Estado comprobado el 2026-10-17
-
-La corrección de respuestas HTTP 410 tardías quedó desplegada y saludable a las
-05:33 UTC, con 302/302 pruebas correctas en Node 24.21.0. Conservó configuración,
-filtros y la misma suscripción. A las **06:05:49 UTC** se comprobó la renovación
-automática: vencimiento **06:09:03 → 07:05:38 UTC**, con la misma identidad y
-creación, sin renovación manual y con el servicio sano. La entrega natural se
-verificó a las 05:12:07 UTC, antes del parche; esta comprobación posterior acredita
-renovación, sin afirmar un nuevo evento después del despliegue. Véase el
-[detalle de la corrección y sus límites](changes/2026-10-17-late-410.md).
-
-## Verificación histórica del flujo completo (2026-10-12)
-
-El despliegue autorizado quedó **funcional de extremo a extremo** para un
-mensaje entrante real de una conversación individual, con callback de metadatos
-sin texto. La automatización existente permanece habilitada.
-
-- A las **04:47:55 UTC** se comprobó una única suscripción activa, renovada más
-  allá de su vencimiento original, con permisos y filtros intactos.
-- El evento real `whatsapp.message.received` tenía timestamp **04:50:09 UTC** y
-  fue recibido por el webhook oficial en ChatGPT a las **04:50:20 UTC**.
-- La ejecución activada por ese evento realizó una lectura dirigida correcta y
-  confirmó el mensaje entrante. El triage no requería aviso; no se envió una
-  respuesta ni se alteraron marcas de lectura.
-
-Esta evidencia confirma renovación, entrega y activación del flujo; no se
-deduce de una cola vacía ni de un envío saliente. La comprobación no necesitó
-otra suscripción, polling ni cambios de OAuth. Se conservan solo horarios y
-resultado: sin contenido personal, nombres, teléfonos, IDs de mensaje o chat,
-URLs de callback ni secretos. Es una observación operativa concreta, no una
-garantía de disponibilidad futura.
-
 ## Protección frente a respuestas HTTP 410 tardías (2026-10-17)
 
 Cada creación o renovación persiste una revisión interna nueva. Una respuesta

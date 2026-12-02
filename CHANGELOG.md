@@ -1,9 +1,17 @@
 # Changelog
 
-## 0.4.0 — Unreleased
+## 0.4.0 — 2026-12-02
 
 Modo remoto para usar el servidor desde ChatGPT y las apps de Claude, y anotaciones MCP en todas las
 herramientas. Guía completa en [docs/remote-deployment.md](docs/remote-deployment.md).
+
+### Seguridad
+
+- Dependencias actualizadas por avisos de seguridad: `cross-spawn`, `body-parser`,
+  `fast-uri` y `@hono/node-server` (los que tienen arreglo sin cambios incompatibles).
+  Pendiente: `zod` 3 (el arreglo solo existe en zod 4, ver la migración prevista) y
+  `@hono/node-server` 1.x dentro de `@modelcontextprotocol/node` (afecta a
+  `serveStatic`, que este servidor no usa).
 
 ### Corregido
 
@@ -70,7 +78,7 @@ herramientas. Guía completa en [docs/remote-deployment.md](docs/remote-deployme
   siempre piden confirmación. Los tests fijan las cuatro pistas de cada herramienta.
 - Dependencias directas nuevas: express 5.2.1 y jose 6.2.3.
 
-## 0.3.0 — Unreleased
+## 0.3.0 — sin release propio (incluida en 0.4.0)
 
 Contrato revisado de nuevo contra Evolution API 2.3.7, 2.4.0-rc2 y `develop`
 (julio 2026), con el SDK de MCP 1.32.1. Siguen siendo 169 herramientas en 26
