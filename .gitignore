@@ -4,3 +4,9 @@ dist/
 .env
 .env.local
 .DS_Store
+# MCP Events runtime data and operator secrets must never enter Git.
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+events-policy.json
+events-ingress-secrets.json

@@ -16,9 +16,10 @@ import { ZodError } from "zod";
 import type { EvolutionConfig } from "./config.js";
 import { EvolutionClient, EvolutionApiError } from "./client.js";
 import { buildRegistry, type Registry } from "./registry.js";
+import { toolAnnotations } from "./tools/annotations.js";
 
 export const PKG_NAME = "evolution-api-mcp";
-export const PKG_VERSION = "0.3.0";
+export const PKG_VERSION = "0.4.0";
 
 export interface ServerDeps {
   client?: EvolutionClient;
@@ -35,39 +36,49 @@ export function createServer(config: EvolutionConfig, deps: ServerDeps = {}): Se
     { capabilities: { tools: {} } },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const tools: Tool[] = registry.tools.map((t) => ({
-      name: t.name,
-      description: t.description,
-      inputSchema: toInputSchema(t.inputSchema),
-    }));
-    return { tools };
-  });
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: rawArgs } = request.params;
-    const tool = registry.byName.get(name);
-    if (!tool) {
-      return errorResult(`Unknown tool: ${name}`);
-    }
-
-    try {
-      const args = tool.inputSchema.parse(rawArgs ?? {});
-      const data = await tool.handler(client, args as Record<string, unknown>);
-      const text = stringify(data);
-      const bytes = Buffer.byteLength(text, "utf8");
-      if (bytes > config.maxResultBytes) {
-        return oversizeResult(name, data, bytes, config.maxResultBytes);
-      }
-      return {
-        content: [{ type: "text", text }],
-      };
-    } catch (err) {
-      return errorResult(describeError(err));
-    }
-  });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listRegisteredTools(registry) }));
+  server.setRequestHandler(CallToolRequestSchema, async (request) =>
+    callRegisteredTool(config, client, registry, request.params.name, request.params.arguments),
+  );
 
   return server;
+}
+
+
+/** Shared tool surface for the official MCP 1 and MCP 2 transports. */
+export function listRegisteredTools(registry: Registry): Tool[] {
+  return registry.tools.map((tool) => {
+    const annotations = toolAnnotations[tool.name];
+    return {
+      name: tool.name,
+      ...(annotations && { title: annotations.title, annotations }),
+      description: tool.description,
+      inputSchema: toInputSchema(tool.inputSchema),
+    };
+  });
+}
+
+export async function callRegisteredTool(
+  config: EvolutionConfig,
+  client: EvolutionClient,
+  registry: Registry,
+  name: string,
+  rawArgs: unknown,
+  authorize?: (name: string, args: Record<string, unknown>) => void | Promise<void>,
+) {
+  const tool = registry.byName.get(name);
+  if (!tool) return errorResult(`Unknown tool: ${name}`);
+  try {
+    const args = tool.inputSchema.parse(rawArgs ?? {});
+    await authorize?.(name, args);
+    const data = await tool.handler(client, args);
+    const text = stringify(data);
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytes > config.maxResultBytes) return oversizeResult(name, data, bytes, config.maxResultBytes);
+    return { content: [{ type: "text" as const, text }] };
+  } catch (err) {
+    return errorResult(describeError(err));
+  }
 }
 
 /** Convert a zod schema to a JSON Schema object suitable for MCP inputSchema. */

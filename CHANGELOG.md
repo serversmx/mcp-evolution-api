@@ -1,6 +1,84 @@
 # Changelog
 
-## 0.3.0 — Unreleased
+## 0.4.0 — 2026-12-02
+
+Modo remoto para usar el servidor desde ChatGPT y las apps de Claude, y anotaciones MCP en todas las
+herramientas. Guía completa en [docs/remote-deployment.md](docs/remote-deployment.md).
+
+### Seguridad
+
+- Dependencias actualizadas por avisos de seguridad: `cross-spawn`, `body-parser`,
+  `fast-uri` y `@hono/node-server` (los que tienen arreglo sin cambios incompatibles).
+  Pendiente: `zod` 3 (el arreglo solo existe en zod 4, ver la migración prevista) y
+  `@hono/node-server` 1.x dentro de `@modelcontextprotocol/node` (afecta a
+  `serveStatic`, que este servidor no usa).
+
+### Corregido
+
+- MCP Events: una respuesta HTTP 410 de una entrega anterior ya no elimina una
+  suscripción renovada o recreada mientras el envío estaba en curso. Cada guardado
+  obtiene una revisión persistida; el borrado comprueba esa revisión y finaliza
+  únicamente el intento antiguo. Migración SQLite aditiva y pruebas de concurrencia,
+  persistencia y compatibilidad de rollback; sin cambios de OAuth, filtros o credenciales.
+
+### Añadido
+
+- ACL independientes `toolInstances` y `eventInstances`; límites de conversaciones individuales
+  y de texto impuestos por el servidor al suscribir, ingresar y reintentar. Los JID de teléfono/LID
+  se validan sintácticamente; grupos, estados, newsletters y broadcasts quedan fuera del modo
+  individual. El esquema antiguo de política se rechaza; se requiere migración explícita.
+
+- MCP Events opcionales sobre el SDK oficial MCP 2 (`2026-07-28`), con compatibilidad
+  de herramientas MCP 1 y sin cambios al transporte stdio. Descubrimiento, suscripción
+  y cancelación autenticados por OAuth; acceso explícito por identidad e instancia.
+- Receptor Evolution con secreto por instancia, normalización de mensajes entrantes,
+  deduplicación y cola SQLite persistente. Callbacks HTTPS verificados y firmados,
+  prevención SSRF, rotación de claves, reintentos limitados y revocación. Texto de
+  mensajes excluido por defecto. [Configuración y límites](docs/mcp-events.md).
+- Pruebas sintéticas del protocolo, aislamiento, persistencia, firmas, receptor HTTP
+  y compatibilidad OAuth. La funcionalidad está desactivada por defecto y requiere
+  configurar permisos, almacenamiento y webhooks antes de usarla.
+
+<!-- evolution-oauth-20261011:public-changelog:begin -->
+- Documentación de migración de un único endpoint MCP desde bearer a OAuth con Logto OSS y PostgreSQL, manteniendo la URL, con distinción de identidades, verificación de refresh, migración de clientes y rollback que conserva datos. Es una guía; no acredita un despliegue ni una versión publicada.
+<!-- evolution-oauth-20261011:public-changelog:end -->
+
+
+- Modo HTTP opcional (`MCP_TRANSPORT=http`): Streamable HTTP sin estado (un Server y un transporte
+  nuevos por petición) para conectores remotos de Claude, Claude Code y ChatGPT. stdio sigue siendo el
+  modo por defecto y no carga express ni jose.
+- El modo HTTP no arranca sin una decisión de autenticación explícita: `bearer` (`MCP_AUTH_TOKEN`,
+  uno o varios tokens de al menos 32 caracteres separados por comas para rotarlos, comparados como
+  digest SHA-256 en tiempo constante), `oauth` (servidor de recursos para un IdP externo) o `none`,
+  solo con `MCP_ALLOW_UNAUTHENTICATED=true` detrás de un gateway que autentique.
+- OAuth: valida issuer, audience (`MCP_PUBLIC_URL` por defecto), expiración con 30 s de tolerancia,
+  los `sub` permitidos (`MCP_OAUTH_ALLOWED_SUBJECTS`) y scopes opcionales; JWKS de
+  `MCP_OAUTH_JWKS_URL` o por descubrimiento OIDC/RFC 8414. Metadatos RFC 9728 en
+  `/.well-known/oauth-protected-resource<ruta>` y en la raíz; 401 con `WWW-Authenticate` y
+  `resource_metadata`; 500 sin desafío si el IdP no responde. El log explica cada rechazo sin mostrar
+  el token.
+- Un usuario autenticado cuyo `sub` no está permitido recibe 403 sin `WWW-Authenticate`, para que el
+  cliente no repita el inicio de sesión en bucle.
+- Protecciones HTTP: Host validado, Origin fuera de `MCP_ALLOWED_ORIGINS` → 403 (comparado como
+  `scheme://host[:puerto]`, y cada rechazo de Host u Origin queda en el log con su valor), GET/DELETE → 405,
+  cuerpo limitado por `EVOLUTION_MAX_MESSAGE_BYTES` (413), `/health` sin token, log de acceso sin
+  cabeceras ni cuerpos y apagado ordenado con SIGTERM.
+- Todas las respuestas llevan `Cache-Control: no-store`: un CDN que guarda los GET por defecto (p. ej.
+  una regla de caché de Cloudflare que respeta al origen) no puede servir un `/health` viejo ni un 404
+  de los metadatos OAuth después de un cambio.
+- En modo HTTP, `EVOLUTION_MAX_RESULT_BYTES` vale 150000 por defecto (claude.ai limita cada resultado
+  a unos 150 000 caracteres); por stdio sigue en 4 MiB.
+- Imagen Docker: `MCP_HOST=0.0.0.0`, `EXPOSE 3000` y un `HEALTHCHECK` sobre `/health` que no hace
+  nada en modo stdio. El puerto es `MCP_PORT`, si no `PORT`, si no 3000. En Easypanel basta con las
+  variables de entorno.
+- Anotaciones MCP en las 169 herramientas (`title`, `readOnlyHint`, `destructiveHint`,
+  `idempotentHint`, `openWorldHint`) desde un mapa explícito en `src/tools/annotations.ts`: las 65
+  lecturas no piden confirmación en ChatGPT y Claude puede ejecutarlas sin preguntar; las 79
+  destructivas (borrados, logout, bloqueos, sobrescribir configuración y cualquier envío a terceros)
+  siempre piden confirmación. Los tests fijan las cuatro pistas de cada herramienta.
+- Dependencias directas nuevas: express 5.2.1 y jose 6.2.3.
+
+## 0.3.0 — sin release propio (incluida en 0.4.0)
 
 Contrato revisado de nuevo contra Evolution API 2.3.7, 2.4.0-rc2 y `develop`
 (julio 2026), con el SDK de MCP 1.32.1. Siguen siendo 169 herramientas en 26
