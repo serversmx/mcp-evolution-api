@@ -458,4 +458,24 @@ test("pre-0.4.1 databases gain a nullable updated_at; old rows report creation t
 
   const reopened = fixture.open();
   assert.deepEqual(reopened.health(now), { active: 2, nextExpiry: now + day, lastRenewal: now - 1_000 });
+  reopened.save(subscription("pre-health", { createdAt: now - 5_000, expiresAt: now + 2 * day }), 5, now);
+  assert.deepEqual(reopened.health(now), { active: 2, nextExpiry: now + 2 * day, lastRenewal: now });
+  fixture.close(reopened);
+
+  // A 0.4.0 renewal after a rollback leaves updated_at as it was: the row stays counted and its
+  // last renewal only looks older than it is, never newer.
+  const rolledBack = new DatabaseSync(fixture.path);
+  try {
+    rolledBack.prepare(`INSERT INTO subscriptions
+      (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at,revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at,
+      revision=excluded.revision`).run(legacyRow.id, legacyRow.subject, legacyRow.issuer,
+      JSON.stringify(legacyRow.arguments), legacyRow.url, legacyRow.secret, null, null, legacyRow.createdAt,
+      now + 3 * day, "33333333-3333-4333-8333-333333333333");
+    const row = rolledBack.prepare("SELECT expires_at, updated_at FROM subscriptions WHERE id=?").get(legacyRow.id);
+    assert.deepEqual({ ...row }, { expires_at: now + 3 * day, updated_at: now });
+  } finally { rolledBack.close(); }
+  const upgradedAgain = fixture.open();
+  assert.equal(upgradedAgain.health(now + 60_000).active, 2);
+  assert.equal(upgradedAgain.health(now + 60_000).lastRenewal, now);
 });

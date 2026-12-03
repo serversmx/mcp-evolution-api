@@ -4,7 +4,7 @@ Servidor [MCP](https://modelcontextprotocol.io) (Model Context Protocol) que exp
 la **Evolution API v2** (WhatsApp) como herramientas para clientes MCP como Claude
 Desktop, Claude Code o Cursor.
 
-Versión del servidor MCP: **0.4.0**. Consulta el [CHANGELOG](CHANGELOG.md).
+Versión del servidor MCP: **0.4.1**. Consulta el [CHANGELOG](CHANGELOG.md).
 
 - **169 herramientas** con cobertura de la API v2 (instancias, mensajes, chats,
   grupos, perfil, etiquetas, proxy, plantillas Meta, catálogo, webhooks, colas de

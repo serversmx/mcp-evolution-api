@@ -239,6 +239,8 @@ GET /health/events
 
 Solo devuelve conteos y horas: ningún identificador de suscripción, cuenta, chat, instancia ni URL de callback. Por eso no exige autenticación y, como `/health`, responde a cualquier `Host`, de modo que un monitor de la red privada puede consultarlo por la dirección interna del contenedor. Lleva `Cache-Control: no-store`. Sin Events, la ruta no existe (404).
 
-Condición de alerta sugerida, consultando cada 15 minutos: `active` es 0, o `nextExpiry` está a menos de 5 minutos o ya pasó, o `lastRenewalAgeSec` supera 4500 (75 minutos; una renovación por hora más margen). Una alerta indica que el cliente dejó de renovar: revise su conexión y la automatización antes de tocar el servidor.
+Condición de alerta sugerida, consultando cada 15 minutos: `active` es menor que el número de suscripciones que espera tener (por ejemplo, 1 automatización = 1), o la respuesta no es 200, o no llega en 10 segundos. Una suscripción vencida desaparece del recuento, así que una caída se ve como un `active` menor, también cuando solo falla una de varias. `nextExpiry` y `lastRenewalAgeSec` sirven para diagnosticar, no como umbral: una suscripción vive como máximo una hora, de modo que una fila activa nunca supera esa edad. Una alerta indica que el cliente dejó de renovar: revise su conexión y la automatización antes de tocar el servidor.
+
+La información es agregada pero pública: cualquiera que alcance la URL ve cuántas suscripciones hay y cuándo se renuevan. Si eso no es aceptable en su despliegue, bloquee `/health/events` en el proxy y consúltelo por la red interna.
 
 La entrega de esta implementación no constituye una activación. Ninguno de los ejemplos anteriores crea cuentas, secretos, suscripciones o webhooks por sí mismo.
