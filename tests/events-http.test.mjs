@@ -302,6 +302,55 @@ describe("MCP Events process HTTP OAuth boundary", { timeout: 30000 }, () => {
     assert.equal((await ingest("main", "not json", { type: "text/plain", raw: true })).status, 415);
   });
 
+  test("/health/events reports only counts and times, never identifiers, with no auth on any Host", async () => {
+    const empty = await fetch(`http://127.0.0.1:${port}/health/events`);
+    assert.equal(empty.status, 200);
+    assert.equal(empty.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await empty.json(), { active: 0, nextExpiry: null, lastRenewalAgeSec: null });
+
+    // Seed one row with a distinctive value in every column that could identify someone.
+    const markers = { id: "health-marker-subscription-id", subject: "health-marker-subject",
+      issuer: "https://health-marker-issuer.example.test/oidc", instance: "health-marker-instance",
+      chat: "5215550000000@s.whatsapp.net", url: "https://health-marker-callback.example.test/hook",
+      secret: "health-marker-secret-" + "x".repeat(24), revision: "22222222-2222-4222-8222-222222222222" };
+    const savedAt = Date.now() - 90_000;
+    const expiresAt = Date.now() + 600_000;
+    const db = new DatabaseSync(database);
+    try {
+      db.prepare(`INSERT INTO subscriptions (id,subject,issuer,arguments_json,url,secret,created_at,expires_at,revision,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(markers.id, markers.subject, markers.issuer,
+        JSON.stringify({ instances: [markers.instance], chat_ids: [markers.chat], include_text: false }),
+        markers.url, markers.secret, savedAt - 60_000, expiresAt, markers.revision, savedAt);
+    } finally { db.close(); }
+    try {
+      for (const host of [undefined, "health-monitor.internal:3000"]) {
+        const response = await new Promise((resolve, reject) => {
+          const req = httpRequest({ host: "127.0.0.1", port, path: "/health/events",
+            headers: host ? { host } : {} }, (res) => {
+            let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; });
+            res.on("end", () => resolve({ status: res.statusCode, text }));
+          });
+          req.on("error", reject); req.end();
+        });
+        assert.equal(response.status, 200);
+        const body = JSON.parse(response.text);
+        assert.deepEqual(Object.keys(body).sort(), ["active", "lastRenewalAgeSec", "nextExpiry"]);
+        assert.equal(body.active, 1);
+        assert.equal(body.nextExpiry, new Date(expiresAt).toISOString());
+        assert.ok(body.lastRenewalAgeSec >= 89 && body.lastRenewalAgeSec < 600, `age ${body.lastRenewalAgeSec}`);
+        for (const [name, value] of Object.entries(markers)) {
+          assert.ok(!response.text.includes(value), `/health/events leaked the subscription ${name}`);
+        }
+        for (const part of ["health-marker", "5215550000000", "whatsapp", "example.test"]) {
+          assert.ok(!response.text.includes(part), `/health/events leaked "${part}"`);
+        }
+      }
+    } finally {
+      const cleanup = new DatabaseSync(database);
+      try { cleanup.prepare("DELETE FROM subscriptions WHERE id=?").run(markers.id); } finally { cleanup.close(); }
+    }
+  });
+
   test("disabled Events creates no storage and keeps the original MCP1 endpoint", async () => {
     const otherPort = await freePort(); const otherUrl = `http://127.0.0.1:${otherPort}/mcp`;
     const unusedDatabase = join(dir, "disabled.sqlite");
@@ -316,6 +365,8 @@ describe("MCP Events process HTTP OAuth boundary", { timeout: 30000 }, () => {
       await assert.rejects(stat(unusedDatabase), { code: "ENOENT" });
       const ingress = await fetch(`http://127.0.0.1:${otherPort}/webhooks/evolution/main`, { method: "POST" });
       assert.equal(ingress.status, 404);
+      const health = await fetch(`http://127.0.0.1:${otherPort}/health/events`);
+      assert.equal(health.status, 404);
     } finally { await stop(disabled); }
   });
 

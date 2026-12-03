@@ -7,6 +7,7 @@ import { EventStore, type EventArguments, type PendingDelivery } from "./store.j
 
 export const EVENT_NAME = "whatsapp.message.received";
 export interface EventPrincipal { subject: string; issuer: string; expiresAt: number }
+export interface EventsHealth { active: number; nextExpiry: string | null; lastRenewalAgeSec: number | null }
 export class EventRpcError extends Error {
   constructor(public readonly code: number, message: string, public readonly data?: Record<string, unknown>) {
     super(message);
@@ -177,10 +178,24 @@ export class EventManager {
           ...(rotating ? { previousSecret: old.secret, rotateUntil: now + 300000 } :
             old?.previousSecret && old.rotateUntil! > now ? { previousSecret: old.previousSecret, rotateUntil: old.rotateUntil } : {}),
           createdAt: old?.createdAt ?? now, expiresAt,
-        }, this.config.maxSubscriptions);
+        }, this.config.maxSubscriptions, now);
       } catch { throw new EventRpcError(-32025, "Subscription storage unavailable or capacity reached"); }
       return { id, refreshBefore: new Date(expiresAt).toISOString(), cursor: null, truncated: false };
     } finally { this.pending.delete(id); }
+  }
+
+  /**
+   * Aggregate subscription health for unauthenticated monitors: a count and two times, nothing that
+   * identifies a subscription, account, chat, instance or callback.
+   */
+  health(): EventsHealth {
+    const now = this.now();
+    const state = this.store.health(now);
+    return {
+      active: state.active,
+      nextExpiry: state.nextExpiry === null ? null : new Date(state.nextExpiry).toISOString(),
+      lastRenewalAgeSec: state.lastRenewal === null ? null : Math.max(0, Math.floor((now - state.lastRenewal) / 1000)),
+    };
   }
 
   unsubscribe(principal: EventPrincipal, raw: unknown) {

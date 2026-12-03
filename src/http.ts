@@ -572,6 +572,20 @@ export async function startHttp(config: EvolutionConfig, registry: Registry, htt
     res.json({ status: "ok" });
   });
 
+  // Events health for monitors: how many subscriptions are active, when the next one expires and how long
+  // ago one was last saved. Aggregates only (no IDs, accounts, chats, instances or callback URLs), so it
+  // needs no auth and, like /health, answers any Host so a monitor on the private network can reach it.
+  if (events) {
+    const manager = events;
+    app.get("/health/events", (_req, res) => {
+      try {
+        res.json(manager.health());
+      } catch {
+        res.status(503).json({ error: "unavailable" });
+      }
+    });
+  }
+
   // RFC 9728 protected resource metadata (OAuth mode): path-suffixed and root, as Claude probes both.
   let resourceMetadataUrl: string | undefined;
   if (http.auth.mode === "oauth" && http.publicUrl) {
