@@ -10,10 +10,12 @@ const MAX_BODY_BYTES = 256 * 1024;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_TIMEOUT_MS = 10_000;
 
-export type CallbackFailureReason =
-  | "invalid_url" | "invalid_secret" | "invalid_id" | "invalid_options"
-  | "payload_too_large" | "dns_error" | "destination_blocked" | "timeout"
-  | "network_error" | "response_too_large" | "redirect_not_allowed" | "challenge_failed";
+export const CALLBACK_FAILURE_REASONS = [
+  "invalid_url", "invalid_secret", "invalid_id", "invalid_options",
+  "payload_too_large", "dns_error", "destination_blocked", "timeout",
+  "network_error", "response_too_large", "redirect_not_allowed", "challenge_failed",
+] as const;
+export type CallbackFailureReason = typeof CALLBACK_FAILURE_REASONS[number];
 
 export class CallbackDeliveryError extends Error {
   constructor(public readonly reason: CallbackFailureReason, public readonly status?: number) {

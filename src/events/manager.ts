@@ -4,6 +4,10 @@ import type { EventsConfig, EventAccessPolicy } from "./config.js";
 import { CallbackDeliveryError, sendSignedCallback, verifyCallback, validateCallback } from "./delivery.js";
 import { isIndividualChatId, normalizeEvolutionEvent } from "./ingress.js";
 import { EventStore, type EventArguments, type PendingDelivery } from "./store.js";
+import { PKG_NAME } from "../server.js";
+
+/** Largest head start the client gets to renew before `refreshBefore` (capped at half the lifetime). */
+export const REFRESH_MARGIN_MS = 600000;
 
 export const EVENT_NAME = "whatsapp.message.received";
 export interface EventPrincipal { subject: string; issuer: string; expiresAt: number }
@@ -168,7 +172,12 @@ export class EventManager {
       if (!this.argumentsAllowed(principal.subject, args)) throw forbidden();
       if (pending.canceled) throw forbidden();
       const now = this.now();
-      const expiresAt = Math.min(now + Math.min(ttlMs ?? this.config.defaultTtlMs, this.config.defaultTtlMs), principal.expiresAt);
+      // The lifetime is deliberately not tied to the access token's exp: the client must be able to renew
+      // with its own token, and a token born mid-life would otherwise cut the subscription short. Safety
+      // does not depend on it: every delivery (run) re-checks issuer, allowed subjects and arguments, and
+      // deletes the subscription when they no longer pass. The principal was valid when this call began.
+      const expiresAt = now + Math.min(ttlMs ?? this.config.defaultTtlMs, this.config.defaultTtlMs);
+      const margin = Math.min(REFRESH_MARGIN_MS, Math.floor((expiresAt - now) / 2));
       const old = this.store.get(id);
       const rotating = old && old.secret !== delivery.secret;
       try {
@@ -180,7 +189,10 @@ export class EventManager {
           createdAt: old?.createdAt ?? now, expiresAt,
         }, this.config.maxSubscriptions, now);
       } catch { throw new EventRpcError(-32025, "Subscription storage unavailable or capacity reached"); }
-      return { id, refreshBefore: new Date(expiresAt).toISOString(), cursor: null, truncated: false };
+      // One line per call and no identifiers (subject, subscription, callback, instances, chats, secrets).
+      console.error(`[${PKG_NAME}] events/subscribe ok renewal=${old !== undefined} ttlMs=${ttlMs ?? "default"} ` +
+        `grantedSec=${Math.round((expiresAt - now) / 1000)} refreshInSec=${Math.round((expiresAt - margin - now) / 1000)}`);
+      return { id, refreshBefore: new Date(expiresAt - margin).toISOString(), cursor: null, truncated: false };
     } finally { this.pending.delete(id); }
   }
 

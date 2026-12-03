@@ -133,14 +133,58 @@ test('identity is canonical/idempotent, verification bounded and owner separatio
   assert.equal(s.store.counts().subscriptions, 3);
 });
 
-test('TTL cannot exceed request, configured lifetime or verified access token expiry', async t => {
+function captureLog(t) {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => { lines.push(args.join(' ')); };
+  t.after(() => { console.error = original; });
+  return lines;
+}
+
+test('TTL is not tied to the access token expiry and never exceeds the request or configured lifetime', async t => {
   const s = setup(t);
-  let result = await s.manager.subscribe({ ...s.principal(), expiresAt: s.now() + 5000 }, params({}, { ttlMs: null }));
-  assert.equal(Date.parse(result.refreshBefore), s.now() + 5000);
-  result = await s.manager.subscribe(s.principal(), params({}, { ttlMs: 500, maxAgeMs: 0 }));
-  assert.equal(Date.parse(result.refreshBefore), s.now() + 500);
+  const hour = 3600000;
+  const short = { ...s.principal(), expiresAt: s.now() + 300000 };
+  assert.equal(s.store.get((await s.manager.subscribe(short, params({}, { ttlMs: null }))).id).expiresAt, s.now() + hour);
+  assert.equal(s.store.get((await s.manager.subscribe(s.principal(), params({}, { ttlMs: 600000 }))).id).expiresAt, s.now() + 600000);
+  assert.equal(s.store.get((await s.manager.subscribe(s.principal(), params({}, { ttlMs: 5 * hour }))).id).expiresAt, s.now() + hour);
+  const result = await s.manager.subscribe(s.principal(), params({}, { ttlMs: 500, maxAgeMs: 0 }));
+  assert.equal(Date.parse(result.refreshBefore), s.now() + 250);
   assert.equal(result.cursor, null);
   assert.equal(result.truncated, false);
+});
+
+test('refreshBefore leaves a margin of ten minutes, or half of a short lifetime', async t => {
+  const s = setup(t);
+  const log = captureLog(t);
+  let result = await s.manager.subscribe(s.principal(), params({}, { ttlMs: null }));
+  assert.equal(Date.parse(result.refreshBefore), s.now() + 3000000);
+  assert.equal(s.store.get(result.id).expiresAt, s.now() + 3600000);
+  result = await s.manager.subscribe(s.principal(), params({}, { ttlMs: 240000 }));
+  assert.equal(Date.parse(result.refreshBefore), s.now() + 120000);
+  assert.equal(s.store.get(result.id).expiresAt, s.now() + 240000);
+  assert.match(log.at(-1), /grantedSec=240 refreshInSec=120$/);
+});
+
+test('subscribe logs one identifier-free line and marks renewals', async t => {
+  const s = setup(t);
+  const log = captureLog(t);
+  const first = await s.manager.subscribe(s.principal(), params());
+  s.advance(1800000);
+  const second = await s.manager.subscribe(s.principal(), params({}, { ttlMs: 600000 }));
+  assert.equal(first.id, second.id);
+  assert.equal(s.store.get(second.id).expiresAt, s.now() + 600000);
+  assert.equal(log.length, 2);
+  assert.match(log[0], /^\[[^\]]+\] events\/subscribe ok renewal=false ttlMs=default grantedSec=3600 refreshInSec=3000$/);
+  assert.match(log[1], /^\[[^\]]+\] events\/subscribe ok renewal=true ttlMs=600000 grantedSec=600 refreshInSec=300$/);
+  for (const line of log) for (const secretValue of ['alice', callback, 'receiver.example.test', first.id, 'alpha', secret])
+    assert.ok(!line.includes(secretValue), `log leaked ${secretValue}`);
+});
+
+test('an unknown subscribe field is rejected with -32602', async t => {
+  const s = setup(t);
+  await assert.rejects(s.manager.subscribe(s.principal(), { ...params(), surprise: true }), { code: -32602 });
+  await assert.rejects(s.manager.subscribe(s.principal(), params({ surprise: true })), { code: -32602 });
 });
 
 test('no replay discards the ambiguous second before subscription creation', async t => {

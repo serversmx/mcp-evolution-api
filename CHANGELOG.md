@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.2 — 2026-12-03
+
+### Cambiado
+
+- Events: la vida de una suscripción ya no se recorta al vencimiento del token de acceso. Es el TTL pedido
+  limitado al máximo configurado (una hora por defecto); el token solo debe ser válido al suscribirse. Cada
+  entrega vuelve a comprobar emisor, sujetos permitidos y argumentos. Revocar el token en el proveedor OAuth ya
+  no corta las entregas suscritas (siguen hasta una hora); para cortarlas, revoque la identidad en la política
+  local.
+- `refreshBefore` ahora anticipa el vencimiento: diez minutos antes, o la mitad de la vida si esta es
+  corta. La entrega sigue hasta el vencimiento almacenado.
+
+### Añadido
+
+- Registro de `events/list`, `events/subscribe` y `events/unsubscribe` (una línea por llamada, sin
+  identificadores): resultado, TTL pedido, si fue renovación, segundos concedidos y hasta `refreshBefore`, y
+  el código de error JSON-RPC, incluidos los rechazos de esquema. Ver
+  [Vigilar las suscripciones](docs/mcp-events.md#vigilar-las-suscripciones).
+
 ## 0.4.1 — 2026-12-03
 
 ### Añadido

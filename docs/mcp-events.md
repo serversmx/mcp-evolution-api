@@ -180,7 +180,7 @@ Ejemplo **ilustrativo, no listo para ejecutar**, de parámetros de `events/subsc
 }
 ```
 
-La respuesta contiene `id`, `refreshBefore`, `cursor: null` y `truncated: false`. La vigencia concedida es la menor entre el TTL pedido, una hora y el vencimiento del JWT usado para suscribirse. Omitir `ttlMs` o enviar `null` no crea una suscripción permanente. El cliente debe obtener credenciales vigentes y renovar antes de `refreshBefore`.
+La respuesta contiene `id`, `refreshBefore`, `cursor: null` y `truncated: false`. La vigencia concedida es la menor entre el TTL pedido y una hora; ya no se recorta al vencimiento del JWT usado para suscribirse, que solo debe ser válido en el momento de la llamada. Omitir `ttlMs` o enviar `null` no crea una suscripción permanente. Cada entrega vuelve a comprobar emisor, sujetos permitidos y argumentos, y borra la suscripción si dejan de cumplirse. `refreshBefore` anticipa el vencimiento real para dar margen al cliente: diez minutos antes, o la mitad de la vida si es menor de veinte minutos. Las entregas continúan hasta el vencimiento. El cliente debe obtener credenciales vigentes y renovar antes de `refreshBefore`. Consecuencia de no atar la vigencia al token: revocar un token o un grant en el proveedor OAuth no corta las entregas ya suscritas, que siguen hasta una hora (solo metadatos permitidos por la política). Para cortarlas de inmediato, revoque la identidad en la política local (`enabled: false`) o retírela de los sujetos permitidos y reinicie.
 
 Repetir la misma identidad OAuth, URL normalizada, evento y argumentos normalizados renueva la misma suscripción. Cambiar filtros o destino crea otra identidad de suscripción; retire la anterior explícitamente si ya no se necesita. `events/unsubscribe` usa los mismos `name`, `arguments` y `delivery: {mode, url}`, sin secreto. Es idempotente y solo puede retirar la suscripción de la propia identidad. No se admiten replay ni cursores distintos de `null`; `maxAgeMs` puede omitirse o ser `0`, sin solicitar historial.
 
@@ -226,7 +226,7 @@ Use una sola réplica activa para esta configuración con un volumen local persi
 
 ## Vigilar las suscripciones
 
-Una suscripción dura como máximo una hora y el vencimiento del token: el cliente debe renovarla antes de que expire. Si deja de hacerlo (por ejemplo, porque su conexión OAuth pide reautenticación), las entregas cesan sin ningún error visible en el servidor. Por eso, con Events activado, el servidor expone:
+Una suscripción dura como máximo una hora: el cliente debe renovarla antes de que expire. Si deja de hacerlo (por ejemplo, porque su conexión OAuth pide reautenticación), las entregas cesan sin ningún error visible en el servidor. Por eso, con Events activado, el servidor expone:
 
 ```
 GET /health/events
@@ -240,6 +240,17 @@ GET /health/events
 Solo devuelve conteos y horas: ningún identificador de suscripción, cuenta, chat, instancia ni URL de callback. Por eso no exige autenticación y, como `/health`, responde a cualquier `Host`, de modo que un monitor de la red privada puede consultarlo por la dirección interna del contenedor. Lleva `Cache-Control: no-store`. Sin Events, la ruta no existe (404).
 
 Condición de alerta sugerida, consultando cada 15 minutos: `active` es menor que el número de suscripciones que espera tener (por ejemplo, 1 automatización = 1), o la respuesta no es 200, o no llega en 10 segundos. Una suscripción vencida desaparece del recuento, así que una caída se ve como un `active` menor, también cuando solo falla una de varias. `nextExpiry` y `lastRenewalAgeSec` sirven para diagnosticar, no como umbral: una suscripción vive como máximo una hora, de modo que una fila activa nunca supera esa edad. Una alerta indica que el cliente dejó de renovar: revise su conexión y la automatización antes de tocar el servidor.
+
+Además, el servidor registra en stderr una línea por llamada a `events/*`, sin identificadores (ni sujeto, ni id de suscripción, ni callback, ni instancias, ni chats, ni secretos):
+
+```
+[evolution-api-mcp] events/subscribe ok renewal=true ttlMs=default grantedSec=3600 refreshInSec=3000
+[evolution-api-mcp] events/subscribe error -32602
+[evolution-api-mcp] events/subscribe error -32015 timeout
+[evolution-api-mcp] events/list ok
+```
+
+`renewal=true` indica que ya existía una suscripción con la misma identidad; `ttlMs` es el valor pedido o `default`. Los errores incluyen los rechazos de esquema (`-32602`) y, para `-32015`, el motivo de la verificación del callback. Las peticiones rechazadas antes, por el guard OAuth (401/403), no generan esta línea y solo aparecen en el registro de accesos (`POST /mcp 401`). Si un cliente deja de renovar y no hay línea `events/subscribe` ni rechazos en ese registro, no llegó a llamar al servidor.
 
 La información es agregada pero pública: cualquiera que alcance la URL ve cuántas suscripciones hay y cuándo se renuevan. Si eso no es aceptable en su despliegue, bloquee `/health/events` en el proxy y consúltelo por la red interna.
 

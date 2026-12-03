@@ -1,6 +1,6 @@
 {
   "name": "evolution-api-mcp",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "MCP server for Evolution API v2 (WhatsApp) — messaging, management and integrations over stdio or Streamable HTTP.",
   "type": "module",
   "repository": {
