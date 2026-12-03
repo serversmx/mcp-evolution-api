@@ -22,8 +22,8 @@ Versión del servidor MCP: **0.4.0**. Consulta el [CHANGELOG](CHANGELOG.md).
   permisos de eventos separados de herramientas, chats individuales y metadatos por defecto,
   y cola persistente. Desactivados por defecto;
   consulta la [guía de MCP Events](docs/mcp-events.md) antes de activarlos.
-  Renovación y flujo completo hasta ChatGPT verificados el 2026-10-12; véase la
-  [evidencia operativa sin datos personales](docs/mcp-events.md#verificación-del-flujo-completo-2026-10-12).
+  `GET /health/events` informa cuántas suscripciones siguen activas, sin identificadores, para
+  [vigilar que el cliente las renueve](docs/mcp-events.md#vigilar-las-suscripciones).
 
 Compatible con Evolution API `2.3.7` y `2.4` (verificado contra `2.4.0-rc2`). Las herramientas que solo existen
 desde 2.4 lo indican en su descripción (**"Requires Evolution API 2.4+"**); en 2.3.7

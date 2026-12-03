@@ -19,6 +19,8 @@ export interface Subscription {
 }
 export interface PendingDelivery { subscriptionId: string; eventId: string; body: string }
 export interface Delivery extends PendingDelivery { attempts: number; leaseToken: string }
+/** Aggregate state of unexpired subscriptions: counts and epoch milliseconds only, no identifiers. */
+export interface StoreHealth { active: number; nextExpiry: number | null; lastRenewal: number | null }
 type Row = Record<string, unknown>;
 
 /** SQLite owns atomic ingest/dedup/queue commits. A successful ingress response means durable commit. */
@@ -46,7 +48,7 @@ export class EventStore {
         id TEXT PRIMARY KEY, subject TEXT NOT NULL, issuer TEXT NOT NULL,
         arguments_json TEXT NOT NULL, url TEXT NOT NULL, secret TEXT NOT NULL,
         previous_secret TEXT, rotate_until INTEGER, created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL, revision TEXT NOT NULL DEFAULT ''
+        expires_at INTEGER NOT NULL, revision TEXT NOT NULL DEFAULT '', updated_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS deliveries (
         subscription_id TEXT NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
@@ -64,6 +66,11 @@ export class EventStore {
       const columns = this.db.prepare("PRAGMA table_info(subscriptions)").all();
       if (!columns.some((column) => column.name === "revision")) {
         this.db.exec("ALTER TABLE subscriptions ADD COLUMN revision TEXT NOT NULL DEFAULT ''");
+      }
+      // Nullable, so an older release can still insert rows after a rollback. A row that predates the
+      // column reports its creation time as its last renewal until it is saved again.
+      if (!columns.some((column) => column.name === "updated_at")) {
+        this.db.exec("ALTER TABLE subscriptions ADD COLUMN updated_at INTEGER");
       }
       const legacy = this.db.prepare("SELECT id FROM subscriptions WHERE revision=''").all();
       const backfill = this.db.prepare("UPDATE subscriptions SET revision=? WHERE id=? AND revision=''");
@@ -105,7 +112,7 @@ export class EventStore {
     return this.db.prepare("SELECT * FROM subscriptions WHERE expires_at>?").all(now).map((r) => this.decode(r));
   }
 
-  save(subscription: Omit<Subscription, "revision">, maxPerPrincipal: number): void {
+  save(subscription: Omit<Subscription, "revision">, maxPerPrincipal: number, now = Date.now()): void {
     this.transaction(() => {
       const old = this.get(subscription.id);
       if (!old) {
@@ -114,15 +121,27 @@ export class EventStore {
         if (Number(count.n) >= maxPerPrincipal) throw new Error("subscription_capacity");
       }
       this.db.prepare(`INSERT INTO subscriptions
-        (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at,revision)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at,revision,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
         secret=excluded.secret, previous_secret=excluded.previous_secret,
-        rotate_until=excluded.rotate_until, expires_at=excluded.expires_at, revision=excluded.revision`).run(
+        rotate_until=excluded.rotate_until, expires_at=excluded.expires_at, revision=excluded.revision,
+        updated_at=excluded.updated_at`).run(
         subscription.id, subscription.subject, subscription.issuer, JSON.stringify(subscription.arguments),
         subscription.url, subscription.secret, subscription.previousSecret ?? null,
-        subscription.rotateUntil ?? null, subscription.createdAt, subscription.expiresAt, randomUUID(),
+        subscription.rotateUntil ?? null, subscription.createdAt, subscription.expiresAt, randomUUID(), now,
       );
     });
+  }
+
+  /** Aggregates over unexpired subscriptions only; never returns IDs, subjects, arguments or URLs. */
+  health(now: number): StoreHealth {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n, MIN(expires_at) AS next,
+      MAX(COALESCE(updated_at, created_at)) AS last FROM subscriptions WHERE expires_at>?`).get(now)!;
+    return {
+      active: Number(row.n),
+      nextExpiry: row.next === null ? null : Number(row.next),
+      lastRenewal: row.last === null ? null : Number(row.last),
+    };
   }
 
   remove(id: string): void { this.db.prepare("DELETE FROM subscriptions WHERE id=?").run(id); }

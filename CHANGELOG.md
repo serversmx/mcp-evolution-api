@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1 — 2026-12-03
+
+### Añadido
+
+- `GET /health/events` (solo con Events activado): número de suscripciones activas, próximo vencimiento y
+  segundos desde la última renovación. Solo conteos y horas, sin identificadores de suscripción, cuenta,
+  chat, instancia ni callback; sin autenticación y para cualquier `Host`, como `/health`. Sirve para que un
+  monitor avise cuando el cliente deja de renovar. Ver
+  [Vigilar las suscripciones](docs/mcp-events.md#vigilar-las-suscripciones).
+- Columna `updated_at` en las suscripciones (migración SQLite aditiva y anulable): una versión anterior
+  sigue pudiendo escribir en la tabla tras un rollback.
+
+### Corregido
+
+- README: el enlace a la evidencia operativa de Events apuntaba a una sección eliminada en 0.4.0.
+
 ## 0.4.0 — 2026-12-02
 
 Modo remoto para usar el servidor desde ChatGPT y las apps de Claude, y anotaciones MCP en todas las

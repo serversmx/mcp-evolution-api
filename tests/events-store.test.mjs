@@ -401,3 +401,61 @@ test("unsafe existing directory or database permissions are rejected without rel
   chmodSync(fixture.path, 0o600);
   assert.deepEqual(fixture.open().counts(), { subscriptions: 0, pending: 0, seen: 0 });
 });
+
+test("health aggregates only unexpired subscriptions and tracks the latest save time", (t) => {
+  const store = memoryStore(t);
+  assert.deepEqual(store.health(now), { active: 0, nextExpiry: null, lastRenewal: null });
+
+  store.save(subscription("first", { expiresAt: now + 3_600_000 }), 5, now - 120_000);
+  store.save(subscription("second", { expiresAt: now + 1_800_000 }), 5, now - 60_000);
+  store.save(subscription("expired", { expiresAt: now - 1 }), 5, now - 10_000);
+  assert.deepEqual(store.health(now), { active: 2, nextExpiry: now + 1_800_000, lastRenewal: now - 60_000 });
+
+  // A renewal moves both the expiry and the last-save time forward.
+  store.save(subscription("first", { expiresAt: now + 7_200_000 }), 5, now);
+  assert.deepEqual(store.health(now), { active: 2, nextExpiry: now + 1_800_000, lastRenewal: now });
+  assert.deepEqual(store.health(now + 1_800_000), { active: 1, nextExpiry: now + 7_200_000, lastRenewal: now });
+});
+
+test("pre-0.4.1 databases gain a nullable updated_at; old rows report creation time and old upserts still work", (t) => {
+  const fixture = diskFixture(t);
+  const legacyRow = subscription("pre-health", { createdAt: now - 5_000, expiresAt: now + day });
+  const legacy = new DatabaseSync(fixture.path);
+  chmodSync(fixture.path, 0o600);
+  try {
+    legacy.exec(`
+      CREATE TABLE subscriptions (
+        id TEXT PRIMARY KEY, subject TEXT NOT NULL, issuer TEXT NOT NULL,
+        arguments_json TEXT NOT NULL, url TEXT NOT NULL, secret TEXT NOT NULL,
+        previous_secret TEXT, rotate_until INTEGER, created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL, revision TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    legacy.prepare(`INSERT INTO subscriptions
+      (id,subject,issuer,arguments_json,url,secret,created_at,expires_at,revision) VALUES (?,?,?,?,?,?,?,?,?)`).run(
+      legacyRow.id, legacyRow.subject, legacyRow.issuer, JSON.stringify(legacyRow.arguments), legacyRow.url,
+      legacyRow.secret, legacyRow.createdAt, legacyRow.expiresAt, "00000000-0000-4000-8000-000000000000",
+    );
+  } finally { legacy.close(); }
+
+  const store = fixture.open();
+  assert.deepEqual(store.health(now), { active: 1, nextExpiry: now + day, lastRenewal: now - 5_000 });
+  fixture.close(store);
+
+  // The 0.4.0 upsert lists its columns explicitly, so a rollback can still write to the migrated table.
+  const old = new DatabaseSync(fixture.path);
+  try {
+    const columns = old.prepare("PRAGMA table_info(subscriptions)").all();
+    const updated = columns.find((column) => column.name === "updated_at");
+    assert.ok(updated, "migration must add updated_at");
+    assert.equal(updated.notnull, 0);
+    const other = subscription("written-by-0.4.0", { createdAt: now - 1_000 });
+    old.prepare(`INSERT INTO subscriptions
+      (id,subject,issuer,arguments_json,url,secret,previous_secret,rotate_until,created_at,expires_at,revision)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(other.id, other.subject, other.issuer, JSON.stringify(other.arguments),
+      other.url, other.secret, null, null, other.createdAt, other.expiresAt, "11111111-1111-4111-8111-111111111111");
+  } finally { old.close(); }
+
+  const reopened = fixture.open();
+  assert.deepEqual(reopened.health(now), { active: 2, nextExpiry: now + day, lastRenewal: now - 1_000 });
+});

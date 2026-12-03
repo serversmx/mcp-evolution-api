@@ -224,4 +224,21 @@ Use una sola réplica activa para esta configuración con un volumen local persi
 6. Cree una suscripción de prueba solo con consentimiento para el callback, los datos y las acciones posteriores. El cliente suministra URL y secreto de firma; no invente el callback ni reutilice un secreto OAuth/Evolution. Use fixtures sintéticos en un entorno de prueba para validar firma, challenge, restricciones de instancia/chat/texto en suscripción e intentos posteriores, deduplicación, revocación, reinicio y expiración. No provoque mensajes de WhatsApp reales como parte de una comprobación automática.
 7. Para detener entregas, retire suscripciones o revoque la política antes de desactivar Events. Al desactivarlo desaparece la ruta de ingreso, pero se conserva el volumen: suscripciones todavía vigentes podrían retomarse al reactivarlo. Coordine la restauración del webhook externo y conserve los respaldos.
 
+## Vigilar las suscripciones
+
+Una suscripción dura como máximo una hora y el vencimiento del token: el cliente debe renovarla antes de que expire. Si deja de hacerlo (por ejemplo, porque su conexión OAuth pide reautenticación), las entregas cesan sin ningún error visible en el servidor. Por eso, con Events activado, el servidor expone:
+
+```
+GET /health/events
+{"active":1,"nextExpiry":"2026-12-03T04:13:10.000Z","lastRenewalAgeSec":412}
+```
+
+- `active`: suscripciones no vencidas.
+- `nextExpiry`: vencimiento más próximo (ISO 8601) o `null`.
+- `lastRenewalAgeSec`: segundos desde la última alta o renovación de una suscripción activa, o `null`. Las filas anteriores a 0.4.1 cuentan desde su creación hasta que se renuevan.
+
+Solo devuelve conteos y horas: ningún identificador de suscripción, cuenta, chat, instancia ni URL de callback. Por eso no exige autenticación y, como `/health`, responde a cualquier `Host`, de modo que un monitor de la red privada puede consultarlo por la dirección interna del contenedor. Lleva `Cache-Control: no-store`. Sin Events, la ruta no existe (404).
+
+Condición de alerta sugerida, consultando cada 15 minutos: `active` es 0, o `nextExpiry` está a menos de 5 minutos o ya pasó, o `lastRenewalAgeSec` supera 4500 (75 minutos; una renovación por hora más margen). Una alerta indica que el cliente dejó de renovar: revise su conexión y la automatización antes de tocar el servidor.
+
 La entrega de esta implementación no constituye una activación. Ninguno de los ejemplos anteriores crea cuentas, secretos, suscripciones o webhooks por sí mismo.

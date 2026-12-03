@@ -92,6 +92,7 @@ Para un app/plugin privado, selecciona el flujo OAuth que soporte realmente el c
 Comprueba por separado:
 
 1. `/health` responde. Solo demuestra que el proceso vive; no valida OAuth ni Evolution.
+   Con Events activado, `/health/events` informa las suscripciones activas y su última renovación (véase [Vigilar las suscripciones](mcp-events.md#vigilar-las-suscripciones)).
 2. Una petición MCP sin credenciales devuelve 401 y un desafío con `resource_metadata`.
 3. La metadata del recurso publica la URL conservada y el issuer esperado; la metadata del proveedor y su JWKS HTTPS son accesibles.
 4. El cliente completa OAuth como el usuario final, enumera las herramientas previstas y realiza una lectura inocua autorizada. No hace falta enviar WhatsApp para verificar la migración.
