@@ -18,6 +18,7 @@ import type { EvolutionConfig } from "../config.js";
 import type { EvolutionClient } from "../client.js";
 import type { Registry } from "../registry.js";
 import { callRegisteredTool, listRegisteredTools, PKG_NAME, PKG_VERSION } from "../server.js";
+import { CALLBACK_FAILURE_REASONS } from "./delivery.js";
 
 export interface McpEventPrincipal {
   subject: string;
@@ -79,6 +80,58 @@ async function eventResult<T>(operation: () => MaybePromise<T>): Promise<T> {
     }
     throw new ProtocolError(-32603, "Event operation failed");
   }
+}
+
+/** The events/* method of a request, or undefined. Never throws and never consumes the request. */
+async function eventsMethod(request: Request): Promise<string | undefined> {
+  try {
+    let method = request.headers.get("mcp-method");
+    if (!method) method = ((await request.clone().json()) as { method?: unknown }).method as string;
+    return typeof method === "string" && /^events\/(list|subscribe|unsubscribe)$/.test(method) ? method : undefined;
+  } catch { return undefined; }
+}
+
+const LOGGED_REASONS: ReadonlySet<string> = new Set(CALLBACK_FAILURE_REASONS);
+const MAX_LOGGED_RESPONSE_BYTES = 64 * 1024;
+
+/** Reads at most MAX_LOGGED_RESPONSE_BYTES of a cloned response, then releases the stream. */
+async function boundedText(response: Response): Promise<string | undefined> {
+  const reader = response.body?.getReader();
+  if (!reader) return undefined;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_LOGGED_RESPONSE_BYTES) return undefined;
+      chunks.push(value);
+    }
+  } finally { void reader.cancel().catch(() => {}); }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * One diagnostic line per events/* call, with no identifiers. Errors are logged here, at the wire,
+ * so schema rejections raised by the SDK before any handler runs are recorded too. A successful
+ * subscribe is logged by the manager, which knows the requested TTL and whether it renewed.
+ * Requests rejected earlier (401/403 at the OAuth guard) only appear in the access log.
+ */
+async function logEventsOutcome(method: string, response: Response): Promise<void> {
+  try {
+    const text = await boundedText(response);
+    if (text === undefined) return;
+    const payloads = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => l.slice(6));
+    const message = JSON.parse(payloads.length ? payloads[payloads.length - 1] : text) as
+      { error?: { code?: unknown; data?: { reason?: unknown } } };
+    const code = message.error?.code;
+    if (typeof code === "number" && Number.isInteger(code)) {
+      const reason = message.error?.data?.reason;
+      const suffix = code === -32015 && typeof reason === "string" && LOGGED_REASONS.has(reason) ? ` ${reason}` : "";
+      console.error(`[${PKG_NAME}] ${method} error ${code}${suffix}`);
+    } else if (method !== "events/subscribe") console.error(`[${PKG_NAME}] ${method} ok`);
+  } catch { /* logging must never affect the response */ }
 }
 
 /** Mount after the existing OAuth guard. Import this module lazily from HTTP. */
@@ -145,7 +198,10 @@ export function createMcp2Handler(deps: Mcp2HandlerDeps) {
       // normal HTTP guard supplies OAuth discovery challenges to remote callers.
       return new Response("Authentication required", { status: 401 });
     }
-    return sdk.fetch(request, options);
+    const method = await eventsMethod(request);
+    const response = await sdk.fetch(request, options);
+    if (method) void logEventsOutcome(method, response.clone());
+    return response;
   };
   return {
     handle: toNodeHandler({ fetch }, { maxRequestBodySize: deps.config.maxMessageBytes }),

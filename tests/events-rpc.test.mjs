@@ -241,3 +241,25 @@ test("Node adapter forwards verified req.auth and respects request size bounds",
   const tooLarge = await bounded.fetch(request("server/discover", { padding: "x".repeat(1000) }), { authInfo: auth });
   assert.equal(tooLarge.status, 413);
 });
+
+test("events/* outcomes are logged once, by code, without identifiers", async (t) => {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => { lines.push(args.join(" ")); };
+  t.after(() => { console.error = original; });
+  const { handler } = setup(t);
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const url = "https://callback.example.test/private-path";
+  await rpc(handler, "events/list");
+  await rpc(handler, "events/unsubscribe", { name: "message.received", arguments: {}, delivery: { mode: "webhook", url } });
+  // Rejected by the wire schema, before any handler runs: the case worth detecting.
+  const bad = await rpc(handler, "events/subscribe", { name: "message.received", arguments: {},
+    delivery: { mode: "poll", url, secret: "synthetic-secret" }, unknownField: true });
+  assert.equal(bad.body.error.code, -32602);
+  const badCursor = await rpc(handler, "events/list", { cursor: "not-issued" });
+  assert.equal(badCursor.body.error.code, -32602);
+  await settle();
+  assert.deepEqual(lines.map((l) => l.replace(/^\[[^\]]+\] /, "")),
+    ["events/list ok", "events/unsubscribe ok", "events/subscribe error -32602", "events/list error -32602"]);
+  for (const line of lines) for (const value of ["synthetic-secret", "callback.example.test", "owner"]) assert.ok(!line.includes(value));
+});
